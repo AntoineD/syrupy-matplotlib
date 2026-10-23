@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import textwrap
 
 import pytest
+from _helpers import read_json_report
 
 XDIST_TEST = textwrap.dedent("""\
     import matplotlib.pyplot as plt
@@ -27,11 +27,9 @@ def test_xdist_report_merge(pytester: pytest.Pytester, workers: int) -> None:
     result = pytester.runpytest("-n", str(workers), "--snapshot-matplotlib-report=json")
     result.assert_outcomes(passed=4)
 
-    report_path = pytester.path / "figure-report" / "results.json"
-    assert report_path.exists()
-    data = json.loads(report_path.read_text())
-    assert data["summary"]["total"] == 4
-    assert data["summary"]["passed"] == 4
+    summary = read_json_report(pytester)["summary"]
+    assert summary["total"] == 4
+    assert summary["passed"] == 4
 
 
 def test_xdist_same_test_name_in_different_modules(pytester: pytest.Pytester) -> None:
@@ -51,12 +49,12 @@ def test_xdist_same_test_name_in_different_modules(pytester: pytest.Pytester) ->
             fig, ax = plt.subplots(); ax.plot([1, 2, 3], label=a)
             assert fig == snapshot_matplotlib
     """)
-    pkg = pytester.mkpydir("pkg")
-    sub = pkg / "sub"
-    sub.mkdir()
-    (sub / "__init__.py").write_text("")
-    (pkg / "test_plots.py").write_text(src)
-    (sub / "test_plots.py").write_text(src)
+    pytester.makepyfile(**{
+        "pkg/__init__": "",
+        "pkg/sub/__init__": "",
+        "pkg/test_plots": src,
+        "pkg/sub/test_plots": src,
+    })
 
     pytester.runpytest("--snapshot-update", "-p", "no:xdist").assert_outcomes(passed=4)
 
@@ -74,19 +72,11 @@ def test_xdist_same_test_name_in_different_modules(pytester: pytest.Pytester) ->
 
 def test_no_xdist_plugin_report_path(pytester: pytest.Pytester) -> None:
     """With `-p no:xdist`, `pytest_sessionfinish` takes the non-xdist branch."""
-    pytester.makepyfile(
-        test_plots=textwrap.dedent("""\
-            import matplotlib.pyplot as plt
-
-            def test_one(snapshot_matplotlib):
-                fig, ax = plt.subplots(); ax.plot([1, 2, 3])
-                assert fig == snapshot_matplotlib
-        """)
-    )
-    pytester.runpytest("-p", "no:xdist", "--snapshot-update").assert_outcomes(passed=1)
+    pytester.makepyfile(test_plots=XDIST_TEST)
+    pytester.runpytest("-p", "no:xdist", "--snapshot-update").assert_outcomes(passed=4)
     pytester.runpytest(
         "-p", "no:xdist", "--snapshot-matplotlib-report=json"
-    ).assert_outcomes(passed=1)
+    ).assert_outcomes(passed=4)
 
     report = pytester.path / "figure-report" / "results.json"
     assert report.exists()
@@ -172,8 +162,7 @@ def test_xdist_keeps_worker_records_when_controller_interrupted(
     assert result.ret == pytest.ExitCode.INTERRUPTED
     result.stdout.fnmatch_lines(["Images: 4 OK, 0 failed"])
     result.stdout.no_fnmatch_line("*xdist worker*")
-    report = json.loads((pytester.path / "figure-report" / "results.json").read_text())
-    assert report["summary"]["total"] == 4
+    assert read_json_report(pytester)["summary"]["total"] == 4
 
 
 #: Two tests that compare a figure, which `-n 2` sends one to each worker.
@@ -326,5 +315,4 @@ def test_xdist_counts_records_of_worker_whose_session_finish_fails(
     result.assert_outcomes(passed=4)
     result.stdout.fnmatch_lines(["Images: 4 OK, 0 failed"])
     result.stdout.no_fnmatch_line("*handing over*")
-    report = json.loads((pytester.path / "figure-report" / "results.json").read_text())
-    assert report["summary"]["total"] == 4
+    assert read_json_report(pytester)["summary"]["total"] == 4

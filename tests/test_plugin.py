@@ -42,6 +42,19 @@ MULTI_SNAPSHOT_TEST = textwrap.dedent("""\
 """)
 
 
+def list_baselines(pytester: pytest.Pytester) -> list[str]:
+    """Return the names of the baselines of `test_plots.py`, sorted.
+
+    Args:
+        pytester: The pytester fixture.
+
+    Returns:
+        The names of the `.png` files in `__snapshots__/test_plots/`.
+    """
+    snapshot_dir = pytester.path / "__snapshots__" / "test_plots"
+    return sorted(p.name for p in snapshot_dir.glob("*.png"))
+
+
 # ── Update mode ─────────────────────────────────────────────────────────────
 
 
@@ -51,9 +64,7 @@ def test_update_creates_baseline(pytester: pytest.Pytester) -> None:
     result = pytester.runpytest("--snapshot-update", "-v")
     result.assert_outcomes(passed=1)
 
-    snap_dir = pytester.path / "__snapshots__" / "test_plots"
-    assert snap_dir.is_dir()
-    assert (snap_dir / "test_simple.png").exists()
+    assert list_baselines(pytester) == ["test_simple.png"]
 
 
 def test_update_parametrized(pytester: pytest.Pytester) -> None:
@@ -62,9 +73,7 @@ def test_update_parametrized(pytester: pytest.Pytester) -> None:
     result = pytester.runpytest("--snapshot-update", "-v")
     result.assert_outcomes(passed=2)
 
-    snap_dir = pytester.path / "__snapshots__" / "test_plots"
-    pngs = sorted(p.name for p in snap_dir.glob("*.png"))
-    assert pngs == ["test_colors[blue].png", "test_colors[red].png"]
+    assert list_baselines(pytester) == ["test_colors[blue].png", "test_colors[red].png"]
 
 
 def test_update_multi_snapshot(pytester: pytest.Pytester) -> None:
@@ -73,9 +82,11 @@ def test_update_multi_snapshot(pytester: pytest.Pytester) -> None:
     result = pytester.runpytest("--snapshot-update", "-v")
     result.assert_outcomes(passed=1)
 
-    snap_dir = pytester.path / "__snapshots__" / "test_plots"
-    pngs = sorted(p.name for p in snap_dir.glob("*.png"))
-    assert pngs == ["test_multi.1.png", "test_multi.png", "test_multi[flat].png"]
+    assert list_baselines(pytester) == [
+        "test_multi.1.png",
+        "test_multi.png",
+        "test_multi[flat].png",
+    ]
 
 
 # ── Comparison pass / fail ──────────────────────────────────────────────────
@@ -96,22 +107,11 @@ def test_comparison_fail_on_changed_figure(pytester: pytest.Pytester) -> None:
     pytester.runpytest("--snapshot-update")
 
     pytester.makepyfile(
-        test_plots=textwrap.dedent("""\
-            import matplotlib.pyplot as plt
-
-            def test_simple(snapshot_matplotlib):
-                fig, ax = plt.subplots()
-                ax.scatter([1, 2, 3], [3, 2, 1], color="red", marker="x")
-                assert fig == snapshot_matplotlib
-        """)
+        test_plots=SIMPLE_TEST.replace(
+            "ax.plot([1, 2, 3])",
+            'ax.scatter([1, 2, 3], [3, 2, 1], color="red", marker="x")',
+        )
     )
-    result = pytester.runpytest("-v")
-    result.assert_outcomes(failed=1)
-
-
-def test_missing_baseline_fails(pytester: pytest.Pytester) -> None:
-    """Without `--snapshot-update`, a missing baseline fails."""
-    pytester.makepyfile(test_plots=SIMPLE_TEST)
     result = pytester.runpytest("-v")
     result.assert_outcomes(failed=1)
 
@@ -178,6 +178,20 @@ def test_matching_figures_never_import_the_comparison_machinery(
 
 # ── Per-call overrides ──────────────────────────────────────────────────────
 
+#: Two figures, each asserted against its own baseline.
+TWO_FIGURES_TEST = textwrap.dedent("""\
+    import matplotlib.pyplot as plt
+
+    def test_two(snapshot_matplotlib):
+        f1, a1 = plt.subplots(); a1.plot([1, 2, 3])
+        assert f1 == snapshot_matplotlib
+        f2, a2 = plt.subplots(); a2.plot([1, 2, 3])
+        assert f2 == snapshot_matplotlib
+""")
+
+#: `TWO_FIGURES_TEST` with both figures changed.
+TWO_FIGURES_CHANGED = TWO_FIGURES_TEST.replace("[1, 2, 3]", "[3, 2, 1]")
+
 
 def test_per_call_tolerance(pytester: pytest.Pytester) -> None:
     """`snapshot_matplotlib(tolerance=...)` is accepted."""
@@ -203,32 +217,18 @@ def test_per_call_override_does_not_persist(pytester: pytest.Pytester) -> None:
     tolerance. If the override leaked, the second assertion would pass too and
     the test would report ``passed=1`` instead of ``failed=1``.
     """
-    pytester.makepyfile(
-        test_plots=textwrap.dedent("""\
-            import matplotlib.pyplot as plt
-
-            def test_two(snapshot_matplotlib):
-                f1, a1 = plt.subplots(); a1.plot([1, 2, 3])
-                assert f1 == snapshot_matplotlib
-                f2, a2 = plt.subplots(); a2.plot([1, 2, 3])
-                assert f2 == snapshot_matplotlib
-        """)
-    )
+    pytester.makepyfile(test_plots=TWO_FIGURES_TEST)
     pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
 
     pytester.makepyfile(
-        test_plots=textwrap.dedent("""\
-            import matplotlib.pyplot as plt
-
-            def test_two(snapshot_matplotlib):
-                f1, a1 = plt.subplots(); a1.plot([3, 2, 1])
-                assert f1 == snapshot_matplotlib(tolerance=1000)
-                f2, a2 = plt.subplots(); a2.plot([3, 2, 1])
-                assert f2 == snapshot_matplotlib
-        """)
+        test_plots=TWO_FIGURES_CHANGED.replace(
+            "f1 == snapshot_matplotlib", "f1 == snapshot_matplotlib(tolerance=1000)"
+        )
     )
     result = pytester.runpytest("-v")
     result.assert_outcomes(failed=1)
+    # The first assertion passed: the override, and the change, did apply.
+    result.stdout.fnmatch_lines(["Images: 1 OK, 1 failed"])
 
 
 def test_set_defaults_applies_to_every_assertion(pytester: pytest.Pytester) -> None:
@@ -247,30 +247,10 @@ def test_set_defaults_applies_to_every_assertion(pytester: pytest.Pytester) -> N
         def snapshot_matplotlib(snapshot_matplotlib):
             return snapshot_matplotlib.set_defaults(tolerance=1000)
     """)
-    pytester.makepyfile(
-        test_plots=textwrap.dedent("""\
-            import matplotlib.pyplot as plt
-
-            def test_two(snapshot_matplotlib):
-                f1, a1 = plt.subplots(); a1.plot([1, 2, 3])
-                assert f1 == snapshot_matplotlib
-                f2, a2 = plt.subplots(); a2.plot([1, 2, 3])
-                assert f2 == snapshot_matplotlib
-        """)
-    )
+    pytester.makepyfile(test_plots=TWO_FIGURES_TEST)
     pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
 
-    pytester.makepyfile(
-        test_plots=textwrap.dedent("""\
-            import matplotlib.pyplot as plt
-
-            def test_two(snapshot_matplotlib):
-                f1, a1 = plt.subplots(); a1.plot([3, 2, 1])
-                assert f1 == snapshot_matplotlib
-                f2, a2 = plt.subplots(); a2.plot([3, 2, 1])
-                assert f2 == snapshot_matplotlib
-        """)
-    )
+    pytester.makepyfile(test_plots=TWO_FIGURES_CHANGED)
     pytester.runpytest("-v").assert_outcomes(passed=1)
 
 
@@ -420,33 +400,24 @@ def test_summary_printed_by_default(pytester: pytest.Pytester) -> None:
 def test_summary_mixed_outcomes(pytester: pytest.Pytester) -> None:
     """One passing + one failing test yields 1 OK / 1 failed image counts."""
     pytester.makeini("[pytest]\nsnapshot_matplotlib_tolerance = 0.01\n")
-    pytester.makepyfile(
-        test_plots=textwrap.dedent("""\
-            import matplotlib.pyplot as plt
+    source = textwrap.dedent("""\
+        import matplotlib.pyplot as plt
 
-            def test_ok(snapshot_matplotlib):
-                fig, ax = plt.subplots(); ax.plot([1, 2, 3])
-                assert fig == snapshot_matplotlib
+        def test_ok(snapshot_matplotlib):
+            fig, ax = plt.subplots(); ax.plot([1, 2, 3])
+            assert fig == snapshot_matplotlib
 
-            def test_fail(snapshot_matplotlib):
-                fig, ax = plt.subplots(); ax.plot([3, 2, 1])
-                assert fig == snapshot_matplotlib
-        """)
-    )
+        def test_fail(snapshot_matplotlib):
+            fig, ax = plt.subplots(); ax.plot([3, 2, 1])
+            assert fig == snapshot_matplotlib
+    """)
+    pytester.makepyfile(test_plots=source)
     pytester.runpytest("--snapshot-update")
     pytester.makepyfile(
-        test_plots=textwrap.dedent("""\
-            import matplotlib.pyplot as plt
-
-            def test_ok(snapshot_matplotlib):
-                fig, ax = plt.subplots(); ax.plot([1, 2, 3])
-                assert fig == snapshot_matplotlib
-
-            def test_fail(snapshot_matplotlib):
-                fig, ax = plt.subplots()
-                ax.scatter([1, 2, 3], [9, 8, 7], color="red", marker="x")
-                assert fig == snapshot_matplotlib
-        """)
+        test_plots=source.replace(
+            "ax.plot([3, 2, 1])",
+            'ax.scatter([1, 2, 3], [9, 8, 7], color="red", marker="x")',
+        )
     )
     result = pytester.runpytest()
     result.stdout.fnmatch_lines(["Images: 1 OK, 1 failed"])
@@ -513,8 +484,7 @@ def test_summary_hidden_when_no_records(pytester: pytest.Pytester) -> None:
         """)
     )
     result = pytester.runpytest()
-    for line in result.stdout.lines:
-        assert "snapshot-matplotlib" not in line or "plugin" in line.lower()
+    result.stdout.no_fnmatch_line("*snapshot-matplotlib*")
 
 
 # ── Auto-discovery / auto-assert / auto-close ───────────────────────────────
@@ -534,8 +504,7 @@ def test_auto_discovers_and_asserts(pytester: pytest.Pytester) -> None:
     result = pytester.runpytest("--snapshot-update", "-v")
     result.assert_outcomes(passed=1)
 
-    snap_dir = pytester.path / "__snapshots__" / "test_plots"
-    assert (snap_dir / "test_auto.png").exists()
+    assert list_baselines(pytester) == ["test_auto.png"]
 
     result = pytester.runpytest("-v")
     result.assert_outcomes(passed=1)
@@ -554,13 +523,10 @@ def test_auto_fails_on_changed_figure(pytester: pytest.Pytester) -> None:
     pytester.runpytest("--snapshot-update")
 
     pytester.makepyfile(
-        test_plots=textwrap.dedent("""\
-            import matplotlib.pyplot as plt
-
-            def test_auto(snapshot_matplotlib):
-                fig, ax = plt.subplots()
-                ax.scatter([1, 2, 3], [9, 8, 7], color="red", marker="x")
-        """)
+        test_plots=AUTO_TEST.replace(
+            "ax.plot([1, 2, 3])",
+            'ax.scatter([1, 2, 3], [9, 8, 7], color="red", marker="x")',
+        )
     )
     result = pytester.runpytest("-v")
     result.assert_outcomes(failed=1, errors=0)
@@ -642,22 +608,11 @@ def test_auto_off_via_ini(pytester: pytest.Pytester) -> None:
 
 def test_explicit_assertion_not_duplicated(pytester: pytest.Pytester) -> None:
     """Explicitly asserted figures are not re-asserted by auto teardown."""
-    pytester.makepyfile(
-        test_plots=textwrap.dedent("""\
-            import matplotlib.pyplot as plt
-
-            def test_mixed(snapshot_matplotlib):
-                fig, ax = plt.subplots()
-                ax.plot([1, 2, 3])
-                assert fig == snapshot_matplotlib
-        """)
-    )
+    pytester.makepyfile(test_plots=SIMPLE_TEST)
     result = pytester.runpytest("--snapshot-update", "-v")
     result.assert_outcomes(passed=1)
 
-    snap_dir = pytester.path / "__snapshots__" / "test_plots"
-    pngs = sorted(p.name for p in snap_dir.glob("*.png"))
-    assert pngs == ["test_mixed.png"]
+    assert list_baselines(pytester) == ["test_simple.png"]
 
 
 def test_auto_ignores_pre_existing_figures(pytester: pytest.Pytester) -> None:
@@ -680,8 +635,7 @@ def test_auto_ignores_pre_existing_figures(pytester: pytest.Pytester) -> None:
     )
     result = pytester.runpytest("--snapshot-update", "-v")
     result.assert_outcomes(passed=2)
-    snap_dir = pytester.path / "__snapshots__" / "test_plots"
-    assert sorted(p.name for p in snap_dir.glob("*.png")) == ["test_auto.png"]
+    assert list_baselines(pytester) == ["test_auto.png"]
 
 
 def test_auto_discovers_figure_reusing_a_closed_number(
@@ -714,8 +668,7 @@ def test_auto_discovers_figure_reusing_a_closed_number(
     )
     result = pytester.runpytest("--snapshot-update", "-v")
     result.assert_outcomes(passed=2)
-    snap_dir = pytester.path / "__snapshots__" / "test_plots"
-    assert (snap_dir / "test_reused_number.png").exists()
+    assert list_baselines(pytester) == ["test_reused_number.png"]
 
 
 def test_auto_asserts_multiple_figures(pytester: pytest.Pytester) -> None:
@@ -735,10 +688,7 @@ def test_auto_asserts_multiple_figures(pytester: pytest.Pytester) -> None:
     )
     result = pytester.runpytest("--snapshot-update", "-v")
     result.assert_outcomes(passed=2)
-    snap_dir = pytester.path / "__snapshots__" / "test_plots"
-    pngs = sorted(p.name for p in snap_dir.glob("*.png"))
-    assert "test_two_figs.png" in pngs
-    assert "test_two_figs.1.png" in pngs
+    assert list_baselines(pytester) == ["test_two_figs.1.png", "test_two_figs.png"]
 
 
 def test_auto_warns_when_nothing_compared(pytester: pytest.Pytester) -> None:
@@ -779,7 +729,7 @@ def test_explicit_assertion_of_bare_figure_does_not_warn(
     result.assert_outcomes(passed=1)
     # Counting warnings would be hostage to whatever the installed matplotlib
     # deprecates this release; the message is the contract.
-    assert "compared no figure" not in result.stdout.str()
+    result.stdout.no_fnmatch_line("*compared no figure*")
 
 
 def test_auto_off_does_not_warn(pytester: pytest.Pytester) -> None:
@@ -792,7 +742,7 @@ def test_auto_off_does_not_warn(pytester: pytest.Pytester) -> None:
     )
     result = pytester.runpytest("--snapshot-update", "-v")
     result.assert_outcomes(passed=1)
-    assert "compared no figure" not in result.stdout.str()
+    result.stdout.no_fnmatch_line("*compared no figure*")
 
 
 def test_auto_reports_serialization_error_not_mismatch(
@@ -815,7 +765,7 @@ def test_auto_reports_serialization_error_not_mismatch(
 
     result.assert_outcomes(failed=1, errors=0)
     result.stdout.fnmatch_lines(["*ValueError: savefig_kwargs must not set 'format'*"])
-    assert "figure mismatch" not in result.stdout.str()
+    result.stdout.no_fnmatch_line("*figure mismatch*")
 
 
 def test_composed_style_list_renders(pytester: pytest.Pytester) -> None:

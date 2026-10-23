@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -13,6 +13,9 @@ from syrupy_matplotlib._html_report import generate_html_report
 from syrupy_matplotlib._reporting import ResultCollector
 from syrupy_matplotlib._reporting import ResultRecord
 from syrupy_matplotlib._types import ImageMatchStatus
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _passing_record(name: str) -> ResultRecord:
@@ -30,7 +33,7 @@ def _failing_record(name: str) -> ResultRecord:
 
 
 def _populated_collector() -> ResultCollector:
-    c = ResultCollector(results_root=Path("/tmp/x"))
+    c = ResultCollector()
     c.record(_passing_record("test_a"))
     c.record(_failing_record("test_z"))
     c.record(_passing_record("test_m"))
@@ -149,7 +152,7 @@ def test_report_names_images_missing_from_the_report_directory(
     here = tmp_path / "test_plots" / "test_here.png"
     here.parent.mkdir()
     here.write_bytes(b"")
-    collector = ResultCollector(results_root=tmp_path)
+    collector = ResultCollector()
     collector.record(
         ResultRecord(
             test_name="test_plots.py::test_here",
@@ -190,7 +193,7 @@ def test_reports_withstand_image_paths_that_cannot_be_checked(
     """
     (tmp_path / "test_plots").mkdir()
     diff_image = "test_plots/" + "x" * 300 + "-diff.png"
-    collector = ResultCollector(results_root=tmp_path)
+    collector = ResultCollector()
     collector.record(
         ResultRecord(
             test_name="test_plots.py::test_remote",
@@ -211,7 +214,7 @@ def test_reports_withstand_image_paths_that_cannot_be_checked(
 
 def test_reports_label_the_baseline_variant(tmp_path: Path) -> None:
     """Both HTML reports say which baseline variant a comparison used."""
-    collector = ResultCollector(results_root=tmp_path)
+    collector = ResultCollector()
     collector.record(
         ResultRecord(
             test_name="test_v",

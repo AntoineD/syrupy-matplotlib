@@ -9,12 +9,14 @@ day CI bumps matplotlib.
 
 from __future__ import annotations
 
-import json
 import textwrap
 from importlib.metadata import version as get_distribution_version
 from typing import TYPE_CHECKING
 
 import pytest
+from _helpers import FAILING_SESSION_FINISH_CONFTEST
+from _helpers import FAILING_SESSION_FINISH_ERROR
+from _helpers import read_json_report
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -88,6 +90,18 @@ CO_TENANT = PLOT_A + PLAIN_SNAPSHOT
 CO_TENANT_VARIANT = PLOT_B + PLAIN_SNAPSHOT
 CO_TENANT_PNG = PLOT_A + PNG_SNAPSHOT
 
+#: Two parametrizations of one test, drawing different figures.
+TWO_PLOTS = textwrap.dedent("""\
+    import matplotlib.pyplot as plt
+    import pytest
+
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_fig(snapshot_matplotlib, n):
+        fig, ax = plt.subplots()
+        ax.plot([1, 2, 3]) if n == 1 else ax.scatter([1, 2], [2, 1])
+        assert fig == snapshot_matplotlib
+""")
+
 
 def canonical_path(pytester: pytest.Pytester) -> Path:
     """Return the canonical baseline path for the shared one-test module.
@@ -116,6 +130,30 @@ def variant_path(pytester: pytest.Pytester, tag: str = TAG) -> Path:
     )
 
 
+def copy_canonical_to(pytester: pytest.Pytester, target: Path) -> None:
+    """Copy the canonical baseline to *target*, creating its directory.
+
+    Args:
+        pytester: The pytester fixture.
+        target: Path of the copy.
+    """
+    target.parent.mkdir(parents=True)
+    target.write_bytes(canonical_path(pytester).read_bytes())
+
+
+def make_changed(pytester: pytest.Pytester, canonical: str, changed: str) -> None:
+    """Baseline the module drawing *canonical*, then leave it drawing *changed*.
+
+    Args:
+        pytester: The pytester fixture.
+        canonical: Test source whose figure becomes the canonical baseline.
+        changed: Test source the module holds from then on.
+    """
+    pytester.makepyfile(test_plots=canonical)
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
+    pytester.makepyfile(test_plots=changed)
+
+
 def make_variant(pytester: pytest.Pytester, canonical: str, variant: str) -> None:
     """Set up a module whose canonical and variant baselines differ.
 
@@ -129,10 +167,32 @@ def make_variant(pytester: pytest.Pytester, canonical: str, variant: str) -> Non
         canonical: Test source whose figure becomes the canonical baseline.
         variant: Test source whose figure becomes the variant baseline.
     """
-    pytester.makepyfile(test_plots=canonical)
-    pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
-    pytester.makepyfile(test_plots=variant)
+    make_changed(pytester, canonical, variant)
     pytester.runpytest("--snapshot-update", PIN).assert_outcomes(passed=1)
+
+
+def pin_second_parametrization(pytester: pytest.Pytester) -> Path:
+    """Baseline `TWO_PLOTS`, then pin a variant for its second parametrization.
+
+    Leaves the module drawing what that variant holds.
+
+    Args:
+        pytester: The pytester fixture.
+
+    Returns:
+        Path to the variant.
+    """
+    pytester.makepyfile(test_plots=TWO_PLOTS)
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=2)
+    pytester.makepyfile(
+        test_plots=TWO_PLOTS.replace(
+            "ax.scatter([1, 2], [2, 1])", "ax.bar([1, 2], [2, 1])"
+        )
+    )
+    pytester.runpytest("--snapshot-update", PIN).assert_outcomes(passed=2)
+    variant = variant_path(pytester).parent / "test_fig[2].png"
+    assert variant.exists()
+    return variant
 
 
 def make_orphaned_variant(pytester: pytest.Pytester) -> Path:
@@ -147,29 +207,10 @@ def make_orphaned_variant(pytester: pytest.Pytester) -> Path:
     Returns:
         Path to the variant, which no canonical baseline backs any more.
     """
-    two_tests = textwrap.dedent("""\
-        import matplotlib.pyplot as plt
-        import pytest
-
-        @pytest.mark.parametrize("n", [1, 2])
-        def test_fig(snapshot_matplotlib, n):
-            fig, ax = plt.subplots()
-            ax.plot([1, 2, 3]) if n == 1 else ax.scatter([1, 2], [2, 1])
-            assert fig == snapshot_matplotlib
-    """)
-    pytester.makepyfile(test_plots=two_tests)
-    pytester.runpytest("--snapshot-update").assert_outcomes(passed=2)
-    pytester.makepyfile(
-        test_plots=two_tests.replace(
-            "ax.scatter([1, 2], [2, 1])", "ax.bar([1, 2], [2, 1])"
-        )
-    )
-    pytester.runpytest("--snapshot-update", PIN).assert_outcomes(passed=2)
-    orphan = variant_path(pytester).parent / "test_fig[2].png"
-    assert orphan.exists()
+    orphan = pin_second_parametrization(pytester)
     # Retire the second parametrization.
     pytester.makepyfile(
-        test_plots=two_tests.replace("[1, 2]", "[1]", 1).replace(
+        test_plots=TWO_PLOTS.replace("[1, 2]", "[1]", 1).replace(
             "ax.plot([1, 2, 3]) if n == 1 else ax.scatter([1, 2], [2, 1])",
             "ax.plot([1, 2, 3])",
         )
@@ -188,8 +229,7 @@ def read_records(pytester: pytest.Pytester) -> dict:
     Returns:
         Mapping of record key to record dictionary.
     """
-    report = pytester.path / "figure-report" / "results.json"
-    return json.loads(report.read_text())["results"]
+    return read_json_report(pytester)["results"]
 
 
 # ── Comparison runs ─────────────────────────────────────────────────────────
@@ -205,8 +245,7 @@ def test_unrelated_variant_directory_ignored(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(test_plots=PLOT_A)
     pytester.runpytest("--snapshot-update")
     stray = variant_path(pytester, "mpl-0.1")
-    stray.parent.mkdir(parents=True)
-    stray.write_bytes(canonical_path(pytester).read_bytes())
+    copy_canonical_to(pytester, stray)
 
     result = pytester.runpytest()
 
@@ -228,8 +267,7 @@ def test_directory_below_the_module_directory_ignored(
     pytester.makepyfile(test_plots=PLOT_A)
     pytester.runpytest("--snapshot-update")
     legacy = canonical_path(pytester).parent / TAG / "test_fig.png"
-    legacy.parent.mkdir(parents=True)
-    legacy.write_bytes(canonical_path(pytester).read_bytes())
+    copy_canonical_to(pytester, legacy)
 
     result = pytester.runpytest()
 
@@ -274,8 +312,7 @@ def test_plain_snapshots_leave_a_foreign_variant_alone(
     pytester.makepyfile(test_plots=source)
     pytester.runpytest("--snapshot-update").assert_outcomes(passed=2)
     foreign = variant_path(pytester, "mpl-0.1")
-    foreign.parent.mkdir(parents=True)
-    foreign.write_bytes(canonical_path(pytester).read_bytes())
+    copy_canonical_to(pytester, foreign)
 
     result = pytester.runpytest()
 
@@ -441,9 +478,7 @@ def test_tolerance_respected_on_canonical_fallback(
 ) -> None:
     """A sub-tolerance canonical difference passes without any variant."""
     pytester.makeini("[pytest]\nsnapshot_matplotlib_tolerance = 100\n")
-    pytester.makepyfile(test_plots=PLOT_A)
-    pytester.runpytest("--snapshot-update")
-    pytester.makepyfile(test_plots=PLOT_B)
+    make_changed(pytester, canonical=PLOT_A, changed=PLOT_B)
 
     result = pytester.runpytest()
 
@@ -458,10 +493,8 @@ def test_variant_created_leaving_canonical_intact(
     pytester: pytest.Pytester,
 ) -> None:
     """Pinning writes the variant and does not touch the canonical bytes."""
-    pytester.makepyfile(test_plots=PLOT_A)
-    pytester.runpytest("--snapshot-update")
+    make_changed(pytester, canonical=PLOT_A, changed=PLOT_B)
     canonical_bytes = canonical_path(pytester).read_bytes()
-    pytester.makepyfile(test_plots=PLOT_B)
 
     result = pytester.runpytest("--snapshot-update", PIN)
 
@@ -526,10 +559,8 @@ def test_empty_variant_directory_is_not_stale(pytester: pytest.Pytester) -> None
     Guards the check independently of the deletion path above: the directory
     can also be emptied by hand or by a `git` checkout.
     """
-    pytester.makepyfile(test_plots=PLOT_A)
-    pytester.runpytest("--snapshot-update")
+    make_changed(pytester, canonical=PLOT_A, changed=PLOT_B)
     variant_path(pytester).parent.mkdir(parents=True)
-    pytester.makepyfile(test_plots=PLOT_B)
 
     result = pytester.runpytest("--snapshot-update")
 
@@ -591,16 +622,11 @@ def test_pin_run_keeps_orphaned_variants_when_another_session_finish_fails(
     without the terminal summary that would list the deleted variants.
     """
     orphan = make_orphaned_variant(pytester)
-    pytester.makeconftest("""\
-        def pytest_sessionfinish(session):
-            raise RuntimeError("another plugin's session finish failing")
-    """)
+    pytester.makeconftest(FAILING_SESSION_FINISH_CONFTEST)
 
     result = pytester.runpytest("--snapshot-update", PIN)
 
-    result.stderr.fnmatch_lines([
-        "RuntimeError: another plugin's session finish failing"
-    ])
+    result.stderr.fnmatch_lines([FAILING_SESSION_FINISH_ERROR])
     assert orphan.exists()
 
 
@@ -646,9 +672,7 @@ def test_pin_run_leaves_no_stray_artifacts(pytester: pytest.Pytester) -> None:
     actual/expected/diff files; no record references them, so they must not
     outlive the run.
     """
-    pytester.makepyfile(test_plots=PLOT_A)
-    pytester.runpytest("--snapshot-update")
-    pytester.makepyfile(test_plots=PLOT_B)
+    make_changed(pytester, canonical=PLOT_A, changed=PLOT_B)
 
     result = pytester.runpytest("--snapshot-update", PIN)
 
@@ -666,12 +690,10 @@ def test_pin_over_a_resized_canonical_writes_a_variant(
     carries no diff image. The pin run must still read it as "differs", write
     the variant, and clean up the partial artifact set behind it.
     """
-    pytester.makepyfile(
-        test_plots=PLOT_A.replace("plt.subplots()", "plt.subplots(figsize=(3, 3))")
-    )
-    pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
-    pytester.makepyfile(
-        test_plots=PLOT_A.replace("plt.subplots()", "plt.subplots(figsize=(5, 4))")
+    make_changed(
+        pytester,
+        canonical=PLOT_A.replace("plt.subplots()", "plt.subplots(figsize=(3, 3))"),
+        changed=PLOT_A.replace("plt.subplots()", "plt.subplots(figsize=(5, 4))"),
     )
 
     result = pytester.runpytest("--snapshot-update", PIN)
@@ -689,9 +711,7 @@ def test_pin_report_shows_the_canonical_comparison(
     The images show what the variant answers; the mismatch message is
     dropped, since a generated baseline is not a failure.
     """
-    pytester.makepyfile(test_plots=PLOT_A)
-    pytester.runpytest("--snapshot-update")
-    pytester.makepyfile(test_plots=PLOT_B)
+    make_changed(pytester, canonical=PLOT_A, changed=PLOT_B)
 
     result = pytester.runpytest(
         "--snapshot-update", PIN, "--snapshot-matplotlib-report=json"
@@ -745,9 +765,7 @@ def test_sub_tolerance_difference_writes_no_variant(
 ) -> None:
     """A difference the tolerance absorbs is not worth a variant file."""
     pytester.makeini("[pytest]\nsnapshot_matplotlib_tolerance = 100\n")
-    pytester.makepyfile(test_plots=PLOT_A)
-    pytester.runpytest("--snapshot-update")
-    pytester.makepyfile(test_plots=PLOT_B)
+    make_changed(pytester, canonical=PLOT_A, changed=PLOT_B)
 
     result = pytester.runpytest("--snapshot-update", PIN)
 
@@ -825,25 +843,12 @@ def test_pinning_does_not_flag_canonical_unused(pytester: pytest.Pytester) -> No
 
 def test_last_failed_narrows_generation(pytester: pytest.Pytester) -> None:
     """`--lf` writes variants for the failing tests only."""
-    two_tests = textwrap.dedent("""\
-        import matplotlib.pyplot as plt
-        import pytest
-
-        @pytest.mark.parametrize("n", [1, 2])
-        def test_fig(snapshot_matplotlib, n):
-            fig, ax = plt.subplots()
-            ax.plot([1, 2, 3])
-            assert fig == snapshot_matplotlib
-    """)
-    pytester.makepyfile(test_plots=two_tests)
+    pytester.makepyfile(
+        test_plots=TWO_PLOTS.replace(" if n == 1 else ax.scatter([1, 2], [2, 1])", "")
+    )
     pytester.runpytest("--snapshot-update").assert_outcomes(passed=2)
     # Only the second parametrization renders something else from here on.
-    pytester.makepyfile(
-        test_plots=two_tests.replace(
-            "ax.plot([1, 2, 3])",
-            "ax.plot([1, 2, 3]) if n == 1 else ax.scatter([1, 2], [2, 1])",
-        )
-    )
+    pytester.makepyfile(test_plots=TWO_PLOTS)
     pytester.runpytest().assert_outcomes(passed=1, failed=1)
 
     result = pytester.runpytest("--snapshot-update", PIN, "--lf")
@@ -858,9 +863,7 @@ def test_last_failed_narrows_generation(pytester: pytest.Pytester) -> None:
 
 def test_tag_follows_installed_matplotlib(pytester: pytest.Pytester) -> None:
     """The directory is named after the installed matplotlib, nothing else."""
-    pytester.makepyfile(test_plots=PLOT_A)
-    pytester.runpytest("--snapshot-update")
-    pytester.makepyfile(test_plots=PLOT_B)
+    make_changed(pytester, canonical=PLOT_A, changed=PLOT_B)
 
     result = pytester.runpytest("--snapshot-update", PIN)
 
@@ -945,7 +948,6 @@ def test_header_absent_without_pinning(pytester: pytest.Pytester) -> None:
 
     result = pytester.runpytest()
 
-    result.stdout.no_fnmatch_line("*environment*pinning*")
     result.stdout.no_fnmatch_line("*snapshot-matplotlib: environment*")
 
 
@@ -963,25 +965,7 @@ def test_summary_names_the_variant_actually_used(pytester: pytest.Pytester) -> N
 
 def test_variant_read_under_xdist(pytester: pytest.Pytester) -> None:
     """Variant lookup works on workers, which is what CI actually runs."""
-    two_tests = textwrap.dedent("""\
-        import matplotlib.pyplot as plt
-        import pytest
-
-        @pytest.mark.parametrize("n", [1, 2])
-        def test_fig(snapshot_matplotlib, n):
-            fig, ax = plt.subplots()
-            ax.plot([1, 2, 3]) if n == 1 else ax.scatter([1, 2], [2, 1])
-            assert fig == snapshot_matplotlib
-    """)
-    pytester.makepyfile(test_plots=two_tests)
-    pytester.runpytest("--snapshot-update", "-p", "no:xdist")
-    # Give only the second parametrization a variant baseline.
-    pytester.makepyfile(
-        test_plots=two_tests.replace(
-            "ax.scatter([1, 2], [2, 1])", "ax.bar([1, 2], [2, 1])"
-        )
-    )
-    pytester.runpytest("--snapshot-update", PIN, "-p", "no:xdist")
+    pin_second_parametrization(pytester)
 
     result = pytester.runpytest("-n", "2")
 

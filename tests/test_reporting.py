@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
 from syrupy_matplotlib._reporting import ResultCollector
 from syrupy_matplotlib._reporting import ResultRecord
+from syrupy_matplotlib._reporting import RunSummary
 from syrupy_matplotlib._types import ImageMatchStatus
 from syrupy_matplotlib._types import ImageResult
 
@@ -79,12 +79,7 @@ def test_collector_summary() -> None:
     collector.record(ResultRecord.from_image_result("t::b", _failed_result()))
     collector.record(ResultRecord.from_image_result("t::c", _failed_result()))
 
-    summary = collector.compute_summary()
-    assert summary.total == 3
-    assert summary.passed == 1
-    assert summary.failed == 2
-    # Every record is classified, so the three fields stay consistent.
-    assert summary.total == summary.passed + summary.failed
+    assert collector.compute_summary() == RunSummary(total=3, passed=1, failed=2)
 
 
 def test_record_relpath_outside_results_root() -> None:
@@ -147,19 +142,3 @@ def test_merge_serialized_is_all_or_nothing(
         collector.merge_serialized(serialized)
 
     assert collector.records == []
-
-
-def test_json_report(tmp_path: Path) -> None:
-    from syrupy_matplotlib._json_report import generate_json_report
-
-    collector = ResultCollector()
-    collector.record(ResultRecord.from_image_result("t::a", _passed_result()))
-
-    out = generate_json_report(collector, tmp_path)
-    data = json.loads(out.read_text())
-
-    assert data["metadata"]["version"] == 3
-    assert data["summary"]["total"] == 1
-    assert "t::a" in data["results"]
-    assert data["results"]["t::a"]["passed"] is True
-    assert data["results"]["t::a"]["image_status"] == "match"

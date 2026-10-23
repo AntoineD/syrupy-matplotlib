@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from dataclasses import fields
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -22,16 +21,14 @@ from syrupy_matplotlib._xdist import publish_worker_results
 RECORD = {"test_name": "t::a", "image_status": "match"}
 
 
-def _controller_config() -> MagicMock:
-    return MagicMock(spec=[])
-    # No workerinput → controller
+def _controller_config() -> SimpleNamespace:
+    """Mimic a controller's config, which has no `workerinput`."""
+    return SimpleNamespace()
 
 
-def _worker_config() -> MagicMock:
-    cfg = MagicMock(spec=["workerinput", "workeroutput"])
-    cfg.workerinput = {}
-    cfg.workeroutput = {}
-    return cfg
+def _worker_config() -> SimpleNamespace:
+    """Mimic the parts of a worker's config that publishing reads."""
+    return SimpleNamespace(workerinput={}, workeroutput={})
 
 
 def _make_worker_node(worker_id: str, **attrs: object) -> SimpleNamespace:
@@ -70,6 +67,14 @@ def _merge(coordinator: XdistCoordinator, *nodes: SimpleNamespace) -> None:
         coordinator.pytest_testnodeready(node)
         coordinator.pytest_testnodedown(node)
     coordinator.merge_pending_records()
+
+
+def _describe_lost_worker(worker_id: str, fate: str) -> str:
+    """Return the summary line naming the one worker whose records are lost."""
+    return (
+        f"xdist worker {worker_id} {fate} its results; any comparisons it ran are "
+        "missing from the image counts and the reports."
+    )
 
 
 def test_is_worker_detects_workerinput() -> None:
@@ -132,10 +137,7 @@ def test_coordinator_names_worker_that_never_published(
         coordinator, _make_node_with_a_record("gw0"), _make_worker_node("gw3", **attrs)
     )
 
-    assert coordinator.describe_lost_workers() == (
-        f"xdist worker gw3 {fate} its results; any comparisons it ran are "
-        "missing from the image counts and the reports."
-    )
+    assert coordinator.describe_lost_workers() == _describe_lost_worker("gw3", fate)
 
 
 def test_coordinator_names_worker_down_twice_once() -> None:
@@ -152,9 +154,8 @@ def test_coordinator_names_worker_down_twice_once() -> None:
     coordinator.pytest_testnodedown(node)
     _merge(coordinator, _make_node_with_a_record("gw1"))
 
-    assert coordinator.describe_lost_workers() == (
-        "xdist worker gw0 finished without handing over its results; any "
-        "comparisons it ran are missing from the image counts and the reports."
+    assert coordinator.describe_lost_workers() == _describe_lost_worker(
+        "gw0", "finished without handing over"
     )
 
 
@@ -165,9 +166,8 @@ def test_coordinator_names_worker_down_before_ready() -> None:
     coordinator.pytest_testnodedown(_make_worker_node("gw5"))
     _merge(coordinator, _make_node_with_a_record("gw0"))
 
-    assert coordinator.describe_lost_workers() == (
-        "xdist worker gw5 died before handing over its results; any "
-        "comparisons it ran are missing from the image counts and the reports."
+    assert coordinator.describe_lost_workers() == _describe_lost_worker(
+        "gw5", "died before handing over"
     )
 
 
@@ -197,9 +197,8 @@ def test_coordinator_names_worker_never_reported_down() -> None:
 
     _merge(coordinator, _make_node_with_a_record("gw0"))
 
-    assert coordinator.describe_lost_workers() == (
-        "xdist worker gw1 died before handing over its results; any "
-        "comparisons it ran are missing from the image counts and the reports."
+    assert coordinator.describe_lost_workers() == _describe_lost_worker(
+        "gw1", "died before handing over"
     )
 
 

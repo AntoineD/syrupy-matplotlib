@@ -8,26 +8,42 @@ from typing import TYPE_CHECKING
 import pytest
 
 from syrupy_matplotlib import _config
+from syrupy_matplotlib._config import Config
 from syrupy_matplotlib._config import resolve_config
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
+def make_default_config(pytester: pytest.Pytester) -> Config:
+    """Return the `Config` a run that sets no option resolves to.
+
+    Args:
+        pytester: The pytester fixture.
+
+    Returns:
+        The default configuration.
+    """
+    return Config(
+        report=frozenset(),
+        tolerance=0.0,
+        style=("default",),
+        backend="agg",
+        auto=True,
+        remove_text=False,
+        savefig_kwargs={},
+        report_dir=pytester.path / "figure-report",
+        write_variants=False,
+    )
+
+
 def test_defaults(pytester: pytest.Pytester) -> None:
     """Config resolves sensible defaults with no CLI flags."""
     pytester.makeini("[pytest]")
-    config = pytester.parseconfigure()
-    cfg = resolve_config(config)
-    assert cfg.tolerance == 0.0
-    assert cfg.style == ("default",)
-    assert cfg.backend == "agg"
-    assert cfg.report == frozenset()
-    assert cfg.auto is True
-    assert cfg.remove_text is False
-    assert cfg.savefig_kwargs == {}
+    assert resolve_config(pytester.parseconfigure()) == make_default_config(pytester)
 
 
+@pytest.mark.parametrize("option", ["auto", "remove_text"])
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -39,15 +55,40 @@ def test_defaults(pytester: pytest.Pytester) -> None:
         ("0", False),
     ],
 )
-def test_auto_ini_values(pytester: pytest.Pytester, value: str, expected: bool) -> None:
-    pytester.makeini(f"[pytest]\nsnapshot_matplotlib_auto = {value}\n")
+def test_boolean_ini_values(
+    pytester: pytest.Pytester, option: str, value: str, expected: bool
+) -> None:
+    pytester.makeini(f"[pytest]\nsnapshot_matplotlib_{option} = {value}\n")
     cfg = resolve_config(pytester.parseconfigure())
-    assert cfg.auto is expected
+    assert getattr(cfg, option) is expected
 
 
-def test_auto_ini_invalid_value(pytester: pytest.Pytester) -> None:
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_auto = maybe\n")
-    with pytest.raises(pytest.UsageError, match="Invalid snapshot_matplotlib_auto"):
+@pytest.mark.parametrize(
+    ("line", "match"),
+    [
+        ("snapshot_matplotlib_auto = maybe", "Invalid snapshot_matplotlib_auto"),
+        (
+            "snapshot_matplotlib_tolerance = loose",
+            "Invalid snapshot_matplotlib_tolerance",
+        ),
+        # A negative RMS threshold fails every comparison; name the mistake early.
+        ("snapshot_matplotlib_tolerance = -1", "non-negative"),
+        (
+            "snapshot_matplotlib_remove_text = sometimes",
+            "Invalid snapshot_matplotlib_remove_text",
+        ),
+        (
+            "snapshot_matplotlib_savefig_kwargs = {not json}",
+            "Invalid snapshot_matplotlib_savefig_kwargs JSON",
+        ),
+        ("snapshot_matplotlib_savefig_kwargs = [1, 2, 3]", "must be a JSON object"),
+    ],
+)
+def test_invalid_ini_value_is_a_usage_error(
+    pytester: pytest.Pytester, line: str, match: str
+) -> None:
+    pytester.makeini(f"[pytest]\n{line}\n")
+    with pytest.raises(pytest.UsageError, match=match):
         pytester.parseconfigure()
 
 
@@ -69,34 +110,30 @@ def test_invalid_report_type(pytester: pytest.Pytester) -> None:
         pytester.parseconfigure("--snapshot-matplotlib-report=pdf")
 
 
-def test_invalid_report_type_reports_cleanly(pytester: pytest.Pytester) -> None:
-    """A malformed flag prints a usage error, not an INTERNALERROR traceback."""
-    pytester.makepyfile(test_noop="def test_noop(): pass")
-    result = pytester.runpytest("--snapshot-matplotlib-report=pdf")
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (
+            ["--snapshot-matplotlib-report=pdf"],
+            "*Invalid --snapshot-matplotlib-report type(s)*",
+        ),
+        # `pytest_configure` and the fixture read syrupy's options and session;
+        # without the gate those lookups die as AttributeError tracebacks.
+        (["-p", "no:syrupy"], "*requires the syrupy pytest plugin*"),
+    ],
+)
+def test_usage_error_reports_cleanly(
+    pytester: pytest.Pytester, args: list[str], message: str
+) -> None:
+    """A malformed flag, or `-p no:syrupy`, is a usage error.
 
-    assert result.ret != 0
-    result.stderr.fnmatch_lines(["*Invalid --snapshot-matplotlib-report type(s)*"])
-    assert not any(
-        "INTERNALERROR" in line
-        for line in result.outlines + result.errlines  # ty: ignore[unresolved-attribute]
-    )
-
-
-def test_disabled_syrupy_is_a_usage_error(pytester: pytest.Pytester) -> None:
-    """`-p no:syrupy` yields a clean usage error, not an INTERNALERROR.
-
-    `pytest_configure` and the fixture read syrupy's options and session;
-    without the gate those lookups die as AttributeError tracebacks.
+    Not an INTERNALERROR traceback, which pytest exits with another status.
     """
     pytester.makepyfile(test_noop="def test_noop(): pass")
-    result = pytester.runpytest("-p", "no:syrupy")
+    result = pytester.runpytest(*args)
 
-    assert result.ret != 0
-    result.stderr.fnmatch_lines(["*requires the syrupy pytest plugin*"])
-    assert not any(
-        "INTERNALERROR" in line
-        for line in result.outlines + result.errlines  # ty: ignore[unresolved-attribute]
-    )
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([message])
 
 
 def test_ini_tolerance(pytester: pytest.Pytester) -> None:
@@ -106,48 +143,6 @@ def test_ini_tolerance(pytester: pytest.Pytester) -> None:
     assert cfg.tolerance == 5.5
 
 
-def test_ini_tolerance_invalid(pytester: pytest.Pytester) -> None:
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_tolerance = loose\n")
-    with pytest.raises(
-        pytest.UsageError, match="Invalid snapshot_matplotlib_tolerance"
-    ):
-        pytester.parseconfigure()
-
-
-def test_ini_tolerance_rejects_negative(pytester: pytest.Pytester) -> None:
-    """A negative RMS threshold fails every comparison; name the mistake early."""
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_tolerance = -1\n")
-    with pytest.raises(pytest.UsageError, match="non-negative"):
-        pytester.parseconfigure()
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("true", True),
-        ("yes", True),
-        ("1", True),
-        ("false", False),
-        ("no", False),
-        ("0", False),
-    ],
-)
-def test_remove_text_ini_values(
-    pytester: pytest.Pytester, value: str, expected: bool
-) -> None:
-    pytester.makeini(f"[pytest]\nsnapshot_matplotlib_remove_text = {value}\n")
-    cfg = resolve_config(pytester.parseconfigure())
-    assert cfg.remove_text is expected
-
-
-def test_remove_text_ini_invalid(pytester: pytest.Pytester) -> None:
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_remove_text = sometimes\n")
-    with pytest.raises(
-        pytest.UsageError, match="Invalid snapshot_matplotlib_remove_text"
-    ):
-        pytester.parseconfigure()
-
-
 def test_savefig_kwargs_ini(pytester: pytest.Pytester) -> None:
     pytester.makeini(
         "[pytest]\n"
@@ -155,20 +150,6 @@ def test_savefig_kwargs_ini(pytester: pytest.Pytester) -> None:
     )
     cfg = resolve_config(pytester.parseconfigure())
     assert cfg.savefig_kwargs == {"dpi": 150, "bbox_inches": "tight"}
-
-
-def test_savefig_kwargs_ini_invalid_json(pytester: pytest.Pytester) -> None:
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_savefig_kwargs = {not json}\n")
-    with pytest.raises(
-        pytest.UsageError, match="Invalid snapshot_matplotlib_savefig_kwargs JSON"
-    ):
-        pytester.parseconfigure()
-
-
-def test_savefig_kwargs_ini_not_object(pytester: pytest.Pytester) -> None:
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_savefig_kwargs = [1, 2, 3]\n")
-    with pytest.raises(pytest.UsageError, match="must be a JSON object"):
-        pytester.parseconfigure()
 
 
 def test_auto_whitespace_only_uses_default(pytester: pytest.Pytester) -> None:
@@ -203,13 +184,7 @@ def test_blank_ini_value_uses_default(pytester: pytest.Pytester, option: str) ->
     `snapshot_matplotlib_auto` fell back to the default.
     """
     pytester.makeini(f"[pytest]\n{option} =\n")
-    cfg = resolve_config(pytester.parseconfigure())
-    assert cfg.tolerance == 0.0
-    assert cfg.style == ("default",)
-    assert cfg.backend == "agg"
-    assert cfg.auto is True
-    assert cfg.remove_text is False
-    assert cfg.savefig_kwargs == {}
+    assert resolve_config(pytester.parseconfigure()) == make_default_config(pytester)
 
 
 def test_style_accepts_a_composed_list(pytester: pytest.Pytester) -> None:

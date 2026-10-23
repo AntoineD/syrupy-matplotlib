@@ -11,6 +11,8 @@ import pytest
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from matplotlib.figure import Figure
+
 pytest_plugins = ["pytester"]
 
 # Force the headless Agg backend before matplotlib gets imported by any test
@@ -94,3 +96,19 @@ def share_matplotlib_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path_factory.mktemp("mplconfig")))
         yield
+
+
+@pytest.fixture
+def fig() -> Iterator[Figure]:
+    """Yield a pyplot figure with a line drawn, and close it afterwards.
+
+    Yields:
+        The figure.
+    """
+    # Not at the top: this module's imports run before `MPLBACKEND` is set.
+    import matplotlib.pyplot as plt
+
+    f, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1])
+    yield f
+    plt.close(f)

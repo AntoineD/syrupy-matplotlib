@@ -2,29 +2,27 @@
 
 from __future__ import annotations
 
-import io
 import sys
 from typing import TYPE_CHECKING
 
 import matplotlib.pyplot as plt
+import pytest
 
 from syrupy_matplotlib._comparison import run_comparison
+from syrupy_matplotlib._figures import save_figure_to_bytes
 from syrupy_matplotlib._types import ImageMatchStatus
 from syrupy_matplotlib._types import is_passing
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
 
-
-def _png_bytes(data: list[float]) -> bytes:
-    fig, ax = plt.subplots()
+def _png_bytes(data: list[float], figsize: tuple[float, float] | None = None) -> bytes:
+    fig, ax = plt.subplots(figsize=figsize)
     ax.plot(data)
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png", metadata={"Software": None})
+    png = save_figure_to_bytes(fig, "png", {})
     plt.close(fig)
-    return buf.getvalue()
+    return png
 
 
 def test_run_comparison_match(tmp_path: Path) -> None:
@@ -40,20 +38,27 @@ def test_run_comparison_match(tmp_path: Path) -> None:
     assert is_passing(result.status)
 
 
-def test_run_comparison_diff(tmp_path: Path) -> None:
-    png_a = _png_bytes([1, 2, 3])
-    png_b = _png_bytes([3, 2, 1])
+@pytest.mark.parametrize("keep_on_match", [True, False])
+def test_run_comparison_diff_keeps_artifacts(
+    tmp_path: Path, keep_on_match: bool
+) -> None:
+    """A difference keeps all three images, whether matches keep theirs or not."""
     result = run_comparison(
-        test_bytes=png_a,
-        baseline_bytes=png_b,
+        test_bytes=_png_bytes([1, 2, 3]),
+        baseline_bytes=_png_bytes([3, 2, 1]),
         tolerance=0.01,
         diff_dir=tmp_path,
         stem="foo",
+        keep_on_match=keep_on_match,
     )
     assert result.status == ImageMatchStatus.DIFF
     assert not is_passing(result.status)
     assert result.rms is not None
     assert result.rms > 0
+    assert result.actual_path is not None
+    assert result.actual_path.exists()
+    assert result.baseline_path is not None
+    assert result.baseline_path.exists()
     assert result.diff_path is not None
     assert result.diff_path.exists()
 
@@ -72,28 +77,6 @@ def test_run_comparison_match_keep_on_match_false_unlinks_files(tmp_path: Path) 
     assert result.actual_path is None
     assert result.baseline_path is None
     assert list(tmp_path.iterdir()) == []
-
-
-def test_run_comparison_diff_keep_on_match_false_keeps_artifacts(
-    tmp_path: Path,
-) -> None:
-    png_a = _png_bytes([1, 2, 3])
-    png_b = _png_bytes([3, 2, 1])
-    result = run_comparison(
-        test_bytes=png_a,
-        baseline_bytes=png_b,
-        tolerance=0.01,
-        diff_dir=tmp_path,
-        stem="foo",
-        keep_on_match=False,
-    )
-    assert result.status == ImageMatchStatus.DIFF
-    assert result.actual_path is not None
-    assert result.actual_path.exists()
-    assert result.baseline_path is not None
-    assert result.baseline_path.exists()
-    assert result.diff_path is not None
-    assert result.diff_path.exists()
 
 
 def test_run_comparison_equal_bytes_skips_decode(
@@ -173,14 +156,6 @@ def test_run_comparison_match_within_tolerance_keeps_both_images(
     assert result.diff_path is None
 
 
-def _png_bytes_with_figsize(figsize: tuple[float, float]) -> bytes:
-    fig = plt.figure(figsize=figsize)
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png", metadata={"Software": None})
-    plt.close(fig)
-    return buf.getvalue()
-
-
 def test_run_comparison_size_mismatch_reports_diff(tmp_path: Path) -> None:
     """Different pixel dimensions fail as a DIFF result, not a raw traceback.
 
@@ -190,8 +165,8 @@ def test_run_comparison_size_mismatch_reports_diff(tmp_path: Path) -> None:
     reaches the summary and reports.
     """
     result = run_comparison(
-        test_bytes=_png_bytes_with_figsize((3, 3)),
-        baseline_bytes=_png_bytes_with_figsize((4, 3)),
+        test_bytes=_png_bytes([1, 2, 3], figsize=(3, 3)),
+        baseline_bytes=_png_bytes([1, 2, 3], figsize=(4, 3)),
         tolerance=0.0,
         diff_dir=tmp_path,
         stem="foo",

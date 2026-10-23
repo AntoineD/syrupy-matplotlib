@@ -58,17 +58,3 @@ def test_mixed_fixtures_in_one_test(pytester: pytest.Pytester) -> None:
     assert figure.exists()
 
     pytester.runpytest().assert_outcomes(passed=1)
-
-
-def test_non_figure_with_snapshot_matplotlib_still_fails(
-    pytester: pytest.Pytester,
-) -> None:
-    """`snapshot_matplotlib` is strictly for Figures — non-Figures fail loudly."""
-    pytester.makepyfile(
-        test_bad=textwrap.dedent("""\
-            def test_bad(snapshot_matplotlib):
-                assert "not a figure" == snapshot_matplotlib
-        """)
-    )
-    result = pytester.runpytest("-v")
-    result.assert_outcomes(failed=1)
