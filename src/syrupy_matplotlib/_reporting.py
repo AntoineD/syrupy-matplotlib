@@ -30,8 +30,8 @@ class ResultRecord:
     so a test asserting several figures yields several records."""
 
     image_status: str
-    """`ImageMatchStatus` value. Every record describes a comparison that ran,
-    so there is no "pending" state."""
+    """`ImageMatchStatus` value, checked as the record is built. Every record
+    describes a comparison that ran, so there is no "pending" state."""
 
     rms: float | None = None
     """RMS pixel difference, or `None`."""
@@ -56,6 +56,16 @@ class ResultRecord:
     canonical baseline was used. Lets a report reader tell the two apart —
     `baseline_image` points at the copy under the report directory, which
     looks the same either way."""
+
+    def __post_init__(self) -> None:
+        """Check that `image_status` is an `ImageMatchStatus` value.
+
+        Any other value raises `ValueError` now rather than when `passed`
+        reads it, which happens only as the reports are written: by then, a
+        record built from data this version cannot read — an xdist worker's,
+        say — is too late to set aside.
+        """
+        ImageMatchStatus(self.image_status)
 
     @property
     def passed(self) -> bool:
@@ -262,7 +272,7 @@ class ResultCollector:
         The `passed` key in each dict is recomputed from `image_status` on
         read, so it's stripped before reconstruction.
 
-        All or nothing: every record is rebuilt, and its status checked,
+        All or nothing: every record is rebuilt, which checks its status,
         before any is stored, so data that does not load — with a field or a
         status this version does not know — raises (`TypeError`,
         `ValueError`) and leaves the collector as it was. The records of a
@@ -277,8 +287,4 @@ class ResultCollector:
             name: ResultRecord(**{k: v for k, v in rec_dict.items() if k != "passed"})
             for name, rec_dict in data.items()
         }
-        for record in records.values():
-            # Checked now: `passed` reads it only while the reports are
-            # written, too late to set the worker's records aside.
-            ImageMatchStatus(record.image_status)
         self._records.update(records)

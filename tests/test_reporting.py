@@ -56,6 +56,15 @@ def test_record_requires_image_status() -> None:
         ResultRecord(test_name="t::pending")  # ty: ignore[missing-argument]
 
 
+def test_record_rejects_unknown_image_status() -> None:
+    """A status this version does not know fails the record as it is built.
+
+    Left to `passed`, it would fail the reports instead, as they are written.
+    """
+    with pytest.raises(ValueError, match="variant-generated"):
+        ResultRecord(test_name="t::a", image_status="variant-generated")
+
+
 def test_collector_record_and_retrieve() -> None:
     collector = ResultCollector()
     r = ResultRecord.from_image_result("test::foo", _passed_result())

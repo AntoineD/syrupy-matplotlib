@@ -88,7 +88,7 @@ class XdistCoordinator:
         Args:
             node: The xdist `WorkerController` that went down.
         """
-        self._pending_workers[node.gateway.id] = node
+        self.pytest_testnodeready(node)
 
     def merge_pending_records(self) -> None:
         """Merge the records of every worker into the collector.
