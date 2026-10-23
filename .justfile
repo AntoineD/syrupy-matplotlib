@@ -1,7 +1,7 @@
 set dotenv-load
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
-python := env('UV_PYTHON', '3.10')
+python := env('UV_PYTHON', '3.11')
 
 @_:
     just --list
@@ -14,7 +14,7 @@ test *args:
 # Test with minimum dependency versions
 [group('qa')]
 test-min-deps *args:
-    uv run --isolated --python 3.10 --with 'numpy==1.26' --resolution lowest-direct pytest {{args}}
+    uv run --isolated --python 3.11 --with 'numpy==1.26' --resolution lowest-direct pytest {{args}}
 
 # Run tests coverage
 [group('qa')]

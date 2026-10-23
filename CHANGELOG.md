@@ -34,6 +34,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `figure-report/` must wrap `pytest_sessionfinish`
   (`@pytest.hookimpl(wrapper=True)`, without `trylast`) and read after its
   `yield`.
+- Minimum supported matplotlib is now 3.6 (was 3.5). 3.6 is the first
+  release with cp311 wheels, so 3.5 would need a C++ toolchain on the new
+  minimum Python.
+
+### Removed
+
+- Support for Python 3.10, which reaches its end of life in October 2026.
+  Python 3.11 is now the minimum.
 
 ### Fixed
 

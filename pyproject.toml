@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Antoine DECHAUME" }]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = ["pytest", "matplotlib", "snapshot", "syrupy", "image", "testing"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -20,7 +20,6 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -31,10 +30,10 @@ classifiers = [
 ]
 dependencies = [
     "jinja2>=3",
-    # 3.5 is the first release shipping cp310 wheels. Anything lower forces a
-    # source build under `requires-python = ">=3.10"`, so the floor cannot drop
-    # below it without also dropping Python 3.10.
-    "matplotlib>=3.5",
+    # 3.6 is the first release shipping cp311 wheels. Anything lower forces a
+    # source build under `requires-python = ">=3.11"`, so the floor cannot drop
+    # below it without also dropping Python 3.11.
+    "matplotlib>=3.6",
     # syrupy 5.1 already requires pytest>=8.0.0, so a lower floor here is
     # unreachable — min-deps resolves 8.0.0 no matter what this says.
     "pytest>=8",
@@ -87,7 +86,7 @@ testpaths = ["tests"]
 addopts = ["--runpytest=subprocess"]
 
 [tool.ty.environment]
-python-version = "3.10"
+python-version = "3.11"
 
 [tool.ty.src]
 include = ["src/syrupy_matplotlib/**/*.py"]

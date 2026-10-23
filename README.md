@@ -399,9 +399,9 @@ the next section.
 
 A snapshot can carry an extra baseline for the environment that renders it
 differently, and only for the figures that actually differ there. The typical
-case is a CI matrix: matplotlib 3.11 requires Python >= 3.11, so the Python
-3.10 job resolves matplotlib 3.10 and every comparison fails on the text
-hinting change described above.
+case is a CI matrix with a job that keeps an older matplotlib — a
+minimum-versions job pinned to matplotlib 3.10, say — where every comparison
+fails on the text hinting change described above.
 
 ```text
 tests/

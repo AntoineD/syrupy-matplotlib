@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-class ImageMatchStatus(str, enum.Enum):
+class ImageMatchStatus(enum.StrEnum):
     """Outcome of a single pixel-level image comparison."""
 
     MATCH = "match"
