@@ -178,6 +178,37 @@ def test_report_names_images_missing_from_the_report_directory(
         ) in body
 
 
+def test_reports_withstand_image_paths_that_cannot_be_checked(
+    tmp_path: Path,
+) -> None:
+    """An image path the controller cannot stat is named, and costs no report.
+
+    A worker on another host may name an image by a path the controller
+    cannot check: here a file name too long for the filesystem, in a
+    directory that exists. Before Python 3.14, `Path.is_file()` raises that
+    error, which ended the session in a traceback with no report.
+    """
+    (tmp_path / "test_plots").mkdir()
+    diff_image = "test_plots/" + "x" * 300 + "-diff.png"
+    collector = ResultCollector(results_root=tmp_path)
+    collector.record(
+        ResultRecord(
+            test_name="test_plots.py::test_remote",
+            image_status=ImageMatchStatus.DIFF.value,
+            diff_image=diff_image,
+        )
+    )
+
+    html = generate_failed_only_html_report(collector, tmp_path).read_text()
+    basic = generate_basic_html_report(collector, tmp_path).read_text()
+
+    assert (
+        '<p class="img-missing">Not in the report directory: '
+        f"<code>{diff_image}</code></p>"
+    ) in html
+    assert "test_plots.py::test_remote" in basic
+
+
 def test_reports_label_the_baseline_variant(tmp_path: Path) -> None:
     """Both HTML reports say which baseline variant a comparison used."""
     collector = ResultCollector(results_root=tmp_path)

@@ -6,6 +6,7 @@ alongside the HTML so the report works offline and in CI artifact viewers.
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -35,12 +36,34 @@ def _compute_sort_key(record: ResultRecord) -> tuple[int, str]:
     return priority, record.test_name
 
 
+def _is_file(path: Path) -> bool:
+    """Return whether *path* is a file, `False` when that cannot be checked.
+
+    Before Python 3.14, `Path.is_file()` returns `False` for a path that
+    leads to no file but raises the other errors of its `stat` call, such as
+    a file name too long for the filesystem (`ENAMETOOLONG`) or a directory
+    that may not be searched (`EACCES`). From 3.14 on it returns `False` for
+    those too, as this does on every version.
+
+    Args:
+        path: The path to check.
+
+    Returns:
+        Whether *path* is a regular file, or a symbolic link to one.
+    """
+    with contextlib.suppress(OSError):
+        return path.is_file()
+    return False  # pragma: <3.14 cover
+
+
 def _find_images_on_disk(records: list[ResultRecord], results_dir: Path) -> set[str]:
     """Return the image paths of *records* that name a file beside the report.
 
     An xdist worker on another host (`--tx ssh=...`) writes its images on
     that host: its records name them, but the report, written on the
-    controller, could only link them as broken images.
+    controller, could only link them as broken images. Such a path may be
+    one the controller cannot even check, like a file name too long for its
+    filesystem: it is not found either, rather than cost the run its report.
 
     Args:
         records: The records the report shows.
@@ -54,15 +77,15 @@ def _find_images_on_disk(records: list[ResultRecord], results_dir: Path) -> set[
         path
         for record in records
         for path in (record.baseline_image, record.diff_image, record.result_image)
-        if path is not None and (results_dir / path).is_file()
+        if path is not None and _is_file(results_dir / path)
     }
 
 
 def _render(
     template_name: str,
     collector: ResultCollector,
-    results_dir: Path,
     *,
+    images_dir: Path | None = None,
     records_filter: Callable[[ResultRecord], bool] | None = None,
 ) -> str:
     """Render *template_name* against the collector's summary and records.
@@ -71,8 +94,10 @@ def _render(
         template_name: Jinja template filename in the package's
             ``templates/`` directory.
         collector: Accumulated test results for the session.
-        results_dir: Directory the report is written to; a template that
-            shows images links only those found there.
+        images_dir: For a template that shows images, the directory the
+            report is written to: only the images found there are linked.
+            Left out for a template that shows none, which spares checking
+            for every image.
         records_filter: Optional predicate; when given, only records for
             which it returns ``True`` are rendered, and the summary is
             recomputed from that subset.
@@ -94,10 +119,11 @@ def _render(
         filtered = [r for r in collector.records if records_filter(r)]
         records = sorted(filtered, key=_compute_sort_key)
         summary = RunSummary.compute(filtered)
+    images_on_disk = (
+        set() if images_dir is None else _find_images_on_disk(records, images_dir)
+    )
     return template.render(
-        summary=summary,
-        records=records,
-        images_on_disk=_find_images_on_disk(records, results_dir),
+        summary=summary, records=records, images_on_disk=images_on_disk
     )
 
 
@@ -125,7 +151,10 @@ def generate_html_report(
     out = results_dir / "report.html"
     out.write_text(
         _render(
-            "report.html.jinja2", collector, results_dir, records_filter=records_filter
+            "report.html.jinja2",
+            collector,
+            images_dir=results_dir,
+            records_filter=records_filter,
         ),
         encoding="utf-8",
     )
@@ -167,7 +196,5 @@ def generate_basic_html_report(collector: ResultCollector, results_dir: Path) ->
     """
     results_dir.mkdir(parents=True, exist_ok=True)
     out = results_dir / "report-basic.html"
-    out.write_text(
-        _render("basic.html.jinja2", collector, results_dir), encoding="utf-8"
-    )
+    out.write_text(_render("basic.html.jinja2", collector), encoding="utf-8")
     return out
