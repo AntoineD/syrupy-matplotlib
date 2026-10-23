@@ -47,3 +47,21 @@ def isolate_from_outer_xdist(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     monkeypatch.delenv("PYTEST_XDIST_WORKER_COUNT", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def disable_bytecode_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep pytester subprocesses from caching the test modules they import.
+
+    Tests rewrite ``test_plots.py`` between two ``runpytest`` calls. The inner
+    pytest reuses the ``.pyc`` it cached on the first call while the source's
+    size and mtime, to the second, are unchanged, so a same-size rewrite within
+    one second runs the old test: ``figsize=(3, 3)`` rewritten as
+    ``figsize=(5, 4)`` made
+    ``test_pin_over_a_resized_canonical_writes_a_variant`` pin no variant, now
+    and then.
+
+    Args:
+        monkeypatch: The monkeypatch fixture.
+    """
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
