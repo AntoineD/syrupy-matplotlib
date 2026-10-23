@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytest_plugins = ["pytester"]
 
@@ -14,6 +18,11 @@ pytest_plugins = ["pytester"]
 # tests that touch `plt.figure()` at module scope blow up under CI / SSH with
 # `_tkinter.TclError: no display name and no $DISPLAY environment variable`.
 os.environ.setdefault("MPLBACKEND", "agg")
+# One BLAS thread per interpreter. Otherwise numpy's OpenBLAS starts a
+# busy-waiting thread per core in every pytester subprocess and xdist worker,
+# which multiplies their CPU time for nothing: neither rendering nor the RMS
+# comparison uses BLAS.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -65,3 +74,23 @@ def disable_bytecode_cache(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch: The monkeypatch fixture.
     """
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+
+
+@pytest.fixture(autouse=True, scope="session")
+def share_matplotlib_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Let every pytester subprocess reuse one matplotlib font cache.
+
+    Pytester points ``HOME`` at each test's own directory, so the first inner
+    run of every test rebuilt matplotlib's font list, about 0.3 s, in a cache
+    of its own. The session-wide directory holds no ``matplotlibrc`` either,
+    so the inner runs stay isolated from the user's.
+
+    Args:
+        tmp_path_factory: The tmp_path_factory fixture.
+
+    Yields:
+        Nothing; ``MPLCONFIGDIR`` is restored at session end.
+    """
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path_factory.mktemp("mplconfig")))
+        yield
