@@ -209,7 +209,18 @@ def test_xdist_names_dead_worker_in_summary(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(test_plots=TWO_WORKERS_TEST.format(crash_on_gw1=True))
     pytester.runpytest("-p", "no:xdist", "--snapshot-update").assert_outcomes(passed=2)
 
-    result = pytester.runpytest("-W", "error", "-n", "2", "--max-worker-restart=0")
+    # The min-deps job's matplotlib calls pyparsing names the newest pyparsing
+    # deprecates; its `PyparsingDeprecationWarning` is also a `UserWarning`, so
+    # only the `DeprecationWarning` side can be let through.
+    result = pytester.runpytest(
+        "-W",
+        "error",
+        "-W",
+        "ignore::DeprecationWarning",
+        "-n",
+        "2",
+        "--max-worker-restart=0",
+    )
 
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     result.assert_outcomes(passed=1, failed=1)
