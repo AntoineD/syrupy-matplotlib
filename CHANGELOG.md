@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Support Python 3.15.
+
 ### Changed
 
 - Support syrupy 6.1. The syrupy requirement is now `>=5.1,<6.2`, capped
