@@ -110,6 +110,24 @@ def test_collector_serialization_roundtrip() -> None:
     assert collector2.records[0].passed is True
 
 
+def test_merge_serialized_is_all_or_nothing() -> None:
+    """A record that does not load keeps the others out of the collector too.
+
+    Merging half a worker's records would make the warning that its results
+    are missing wrong about the half that is there.
+    """
+    worker = ResultCollector()
+    worker.record(ResultRecord.from_image_result("t::a", _passed_result()))
+    serialized = worker.to_serializable()
+    serialized["t::b"] = {**serialized["t::a"], "renamed_field": None}
+    collector = ResultCollector()
+
+    with pytest.raises(TypeError, match="renamed_field"):
+        collector.merge_serialized(serialized)
+
+    assert collector.records == []
+
+
 def test_json_report(tmp_path: Path) -> None:
     from syrupy_matplotlib._json_report import generate_json_report
 

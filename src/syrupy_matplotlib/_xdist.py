@@ -3,9 +3,10 @@
 - Each worker publishes its `ResultCollector` records in
   `config.workeroutput` when its session finishes; xdist ships that mapping
   to the controller.
-- The controller merges each worker's records as the worker goes down,
-  before its own session finishes and writes the reports, and warns about
-  every worker that went down without publishing them.
+- The controller merges each worker's records as the worker goes down and,
+  before writing the reports, those of the workers xdist never reported
+  down, as in a run interrupted on the controller. It warns once about every
+  worker whose records never arrived or could not be read.
 """
 
 from __future__ import annotations
@@ -31,18 +32,31 @@ class XdistCoordinator:
     _collector: ResultCollector
     """The controller's collector, which the workers' records are merged into."""
 
-    _lost_workers: list[str]
-    """Ids of the workers that went down without publishing their records."""
+    _pending_workers: dict[str, Any]
+    """The xdist `WorkerController` of each worker whose records have not
+    arrived, by worker id: whatever is left at session finish is lost."""
+
+    _unreadable_workers: dict[str, str]
+    """The error that loading each worker's records raised, by worker id."""
 
     def __init__(self, collector: ResultCollector) -> None:
         """Args:
         collector: The controller's collector.
         """  # ruff: ignore[missing-blank-line-after-summary]
         self._collector = collector
-        self._lost_workers = []
+        self._pending_workers = {}
+        self._unreadable_workers = {}
+
+    def pytest_testnodeready(self, node: Any) -> None:
+        """Expect the records of a worker about to run tests.
+
+        Args:
+            node: The xdist `WorkerController` that is ready.
+        """
+        self._pending_workers[node.gateway.id] = node
 
     def pytest_testnodedown(self, node: Any) -> None:
-        """Merge a worker's records, or note that it died without publishing them.
+        """Merge a worker's records, or note that they are missing.
 
         xdist calls this for every worker that goes down, cleanly or not, so
         a worker that crashed, ran out of memory or was killed by a timeout
@@ -54,28 +68,76 @@ class XdistCoordinator:
         Args:
             node: The xdist `WorkerController` that went down.
         """
-        payload = getattr(node, "workeroutput", {}).get(_WORKEROUTPUT_KEY)
-        if payload is None:
-            self._lost_workers.append(node.gateway.id)
-        else:
-            self._collector.merge_serialized(json.loads(payload))
+        self._pending_workers[node.gateway.id] = node
+        self._merge_records(node)
+
+    def merge_pending_records(self) -> None:
+        """Merge the records of the workers xdist never reported down.
+
+        xdist reports a worker down from its test loop, and a controller
+        interrupted by Ctrl-C, or left without a worker it can use, quits
+        that loop with events unprocessed. The records may have arrived all
+        the same: xdist stores them on the node as they come in, and its own
+        `pytest_sessionfinish` waits for every worker to exit — which is why
+        this must run after that, and before the reports are written.
+        """
+        for node in list(self._pending_workers.values()):
+            self._merge_records(node)
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self) -> None:
-        """Warn about each worker whose records never arrived.
+        """Warn about the workers whose records never made it into the collector.
 
         Not raised from `pytest_testnodedown`: xdist calls it from the test
         loop, where pytest captures no warnings, so the warning would miss
-        the warnings summary. `trylast` lets the reports be written first,
-        in case `-W error` turns the warning into an exception.
+        the warnings summary. `-W error` turns the warning into an exception,
+        hence `trylast`, which lets the reports be written first, and a
+        single warning naming every worker, since one per worker would stop
+        at the first.
         """
-        for worker_id in self._lost_workers:
-            warnings.warn(
-                f"syrupy-matplotlib: xdist worker {worker_id} died before "
-                "handing over its results; any comparisons it ran are missing "
-                "from the summary and reports.",
-                stacklevel=1,
+        dead = list(self._pending_workers)
+        causes = []
+        if dead:
+            plural = len(dead) > 1
+            causes.append(
+                f"xdist worker{'s' if plural else ''} {', '.join(dead)} died "
+                f"before handing over {'their' if plural else 'its'} results"
             )
+        causes.extend(
+            f"xdist worker {worker_id} handed over results that could not be "
+            f"read ({error})"
+            for worker_id, error in self._unreadable_workers.items()
+        )
+        if not causes:
+            return
+        lost = len(dead) + len(self._unreadable_workers)
+        warnings.warn(
+            f"syrupy-matplotlib: {', and '.join(causes)}; any comparisons "
+            f"{'they' if lost > 1 else 'it'} ran are missing from the summary "
+            "and reports.",
+            stacklevel=1,
+        )
+
+    def _merge_records(self, node: Any) -> None:
+        """Merge the records a worker published, if they have arrived.
+
+        Records that fail to load — published by another version of this
+        plugin, on a worker host of its own — are set aside with their error
+        instead of raising, which would end xdist's test loop, and the
+        session, with an INTERNALERROR and no summary.
+
+        Args:
+            node: The xdist `WorkerController` of the worker.
+        """
+        payload = getattr(node, "workeroutput", {}).get(_WORKEROUTPUT_KEY)
+        if payload is None:
+            return
+        worker_id = node.gateway.id
+        self._pending_workers.pop(worker_id, None)
+        try:
+            self._collector.merge_serialized(json.loads(payload))
+        except (AttributeError, TypeError, ValueError) as error:
+            self._unreadable_workers[worker_id] = f"{type(error).__name__}: {error}"
 
 
 def _is_worker(config: pytest.Config) -> bool:

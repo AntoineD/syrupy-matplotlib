@@ -18,9 +18,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   at the newest tested minor rather than the major, since the plugin reads
   syrupy private API that a minor release may reshape.
 - Under pytest-xdist, workers hand their results to the controller through
-  xdist instead of `_results-*.json` files in the report directory. Workers
-  on another filesystem (`--tx ssh=...`) now count in the summary and
-  reports too; their images still stay on the worker hosts.
+  xdist instead of `_results-*.json` files in the report directory; any
+  such files an earlier version left are deleted when a session starts.
+  Workers on another filesystem (`--tx ssh=...`) now count in the summary
+  and reports too; their images still stay on the worker hosts. A worker
+  whose results cannot be read — one running another version of the
+  plugin, say — is named in a warning, and the other workers still count.
 
 ### Fixed
 

@@ -14,6 +14,7 @@ The plugin owns:
 from __future__ import annotations
 
 import contextlib
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -53,6 +54,12 @@ AUTO_STATE_KEY: pytest.StashKey[
 #: Top-level files the report generators write. Cleared at session start so a
 #: fixed suite's green run cannot leave the previous run's report standing.
 _REPORT_FILENAMES = ("report.html", "report-basic.html", "results.json", "styles.css")
+
+#: Name of an xdist result fragment, which each worker wrote to the report
+#: directory up to 0.3.0 — `_results-<session uid>-<worker id>.json`, by way
+#: of a `.tmp` sibling renamed into place. Nothing writes them any more, but
+#: a session that died before merging them left them behind.
+_LEGACY_FRAGMENT_NAME = re.compile(r"_results-[0-9a-f]{32}-.+\.json(\.tmp)?")
 
 
 @pytest.fixture
@@ -206,8 +213,9 @@ def pytest_configure(config: pytest.Config) -> None:
     _warn_if_png_ignored(config)
 
     if is_xdist and not is_xdist_worker:
+        plugin.xdist_coordinator = _xdist.XdistCoordinator(plugin.collector)
         config.pluginmanager.register(
-            _xdist.XdistCoordinator(plugin.collector), name="syrupy_matplotlib_xdist"
+            plugin.xdist_coordinator, name="syrupy_matplotlib_xdist"
         )
 
 
@@ -393,6 +401,10 @@ class Plugin:
     collector: ResultCollector
     """Accumulates comparison outcomes across the session."""
 
+    xdist_coordinator: _xdist.XdistCoordinator | None
+    """Gathers the workers' records into `collector` on the xdist controller;
+    `None` everywhere else."""
+
     _is_xdist_worker: bool
     """`True` when running as an xdist worker."""
 
@@ -420,6 +432,7 @@ class Plugin:
         self.rootpath = rootpath
         self.update_snapshots = update_snapshots
         self.collector = ResultCollector(results_root=diff_dir)
+        self.xdist_coordinator = None
         self._is_xdist_worker = is_xdist_worker
         self._pruned_variants = []
 
@@ -514,9 +527,11 @@ class Plugin:
     ) -> None:
         """Write the configured reports, or hand a worker's records over.
 
-        On the xdist controller the collector already holds every worker's
-        records: `_xdist.XdistCoordinator` merges them as each worker goes
-        down, before the session finishes.
+        On the xdist controller the collector already holds the records of
+        every worker xdist reported down: `_xdist.XdistCoordinator` merges
+        them as each worker goes down. Those of the workers an interrupted
+        run never reported down are merged here, before any report is
+        written.
 
         Skipped under ``--collect-only`` — no comparisons ran, and an empty
         report would overwrite what the previous real run wrote.
@@ -531,6 +546,12 @@ class Plugin:
         if self._is_xdist_worker:
             _xdist.publish_worker_results(session.config, self.collector)
             return
+        if self.xdist_coordinator is not None:
+            # xdist's own session finish, which waits for every worker to
+            # exit, has run by now: xdist registers it from a trylast
+            # `pytest_configure`, after this plugin, and pluggy calls the
+            # plain implementations of a hook latest registered first.
+            self.xdist_coordinator.merge_pending_records()
 
         # Only a clean variant-writing run prunes: a failed one may be failing
         # *because* a canonical baseline went missing, and deleting the variant
@@ -683,12 +704,20 @@ def _clear_previous_artifacts(diff_dir: Path) -> None:
     own session rewrites at session end, so a concurrent run loses nothing
     here that it will not rewrite.
 
+    The xdist result fragments an older version left behind go too
+    (`_LEGACY_FRAGMENT_NAME`): nothing else deletes them now, and they would
+    keep `figure-report/` from ever being pruned as empty.
+
     Args:
         diff_dir: The artifact directory to clear.
     """
     for name in _REPORT_FILENAMES:
         with contextlib.suppress(OSError):
             (diff_dir / name).unlink(missing_ok=True)
+    for fragment in diff_dir.glob("_results-*"):
+        if _LEGACY_FRAGMENT_NAME.fullmatch(fragment.name):
+            with contextlib.suppress(OSError):
+                fragment.unlink()
     # Hardcoded rather than read off `MplFigureExtension.file_extension`:
     # this module must not import the matplotlib-heavy extension.
     for image in diff_dir.rglob("*.png"):

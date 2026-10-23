@@ -92,6 +92,59 @@ def test_no_xdist_plugin_report_path(pytester: pytest.Pytester) -> None:
     assert report.exists()
 
 
+def test_xdist_keeps_worker_records_when_controller_interrupted(
+    pytester: pytest.Pytester,
+) -> None:
+    """Interrupting the controller does not lose what the workers ran.
+
+    The controller leaves xdist's test loop with the workers' "finished"
+    events unprocessed, so xdist never reports them down; their records
+    arrive all the same as they shut down, and must reach the summary and
+    the report. Four tests on two workers are all sent out at once, so the
+    workers run every one of them whatever the controller does. The last
+    one sleeps: its worker is still busy when the controller finishes, so
+    its records come in only while xdist's session finish waits for it to
+    exit — which must therefore run before the reports are written.
+    """
+    pytester.makepyfile(
+        test_plots=textwrap.dedent("""\
+            import time
+
+            import matplotlib.pyplot as plt
+            import pytest
+
+            @pytest.mark.parametrize("n", [1, 2, 3, 4])
+            def test_plots(snapshot_matplotlib, n):
+                fig, ax = plt.subplots(); ax.plot([0, n])
+                assert fig == snapshot_matplotlib
+                if n == 4:
+                    time.sleep(1)
+        """)
+    )
+    pytester.runpytest("--snapshot-update", "-p", "no:xdist").assert_outcomes(passed=4)
+    # Written only now: without xdist, the run above is no worker either,
+    # and would be interrupted as well.
+    pytester.makeconftest("""\
+        class InterruptController:
+            def pytest_runtest_logreport(self, report):
+                if report.when == "call":
+                    raise KeyboardInterrupt
+
+
+        def pytest_configure(config):
+            if not hasattr(config, "workerinput"):
+                config.pluginmanager.register(InterruptController())
+    """)
+
+    result = pytester.runpytest("-n", "2", "--snapshot-matplotlib-report=json")
+
+    assert result.ret == pytest.ExitCode.INTERRUPTED
+    result.stdout.fnmatch_lines(["Images: 4 OK, 0 failed"])
+    result.stdout.no_fnmatch_line("*xdist worker*")
+    report = json.loads((pytester.path / "figure-report" / "results.json").read_text())
+    assert report["summary"]["total"] == 4
+
+
 def test_xdist_warns_about_dead_worker(pytester: pytest.Pytester) -> None:
     """A worker that dies mid-run is reported, not silently dropped.
 

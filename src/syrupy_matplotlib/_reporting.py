@@ -262,9 +262,15 @@ class ResultCollector:
         The `passed` key in each dict is recomputed from `image_status` on
         read, so it's stripped before reconstruction.
 
+        All or nothing: every record is rebuilt before any is stored, so
+        data that does not load — written by another version of the plugin
+        — raises and leaves the collector as it was.
+
         Args:
             data: Dictionary produced by a worker's `to_serializable()`.
         """
-        for name, rec_dict in data.items():
-            payload = {k: v for k, v in rec_dict.items() if k != "passed"}
-            self._records[name] = ResultRecord(**payload)
+        records = {
+            name: ResultRecord(**{k: v for k, v in rec_dict.items() if k != "passed"})
+            for name, rec_dict in data.items()
+        }
+        self._records.update(records)
