@@ -6,7 +6,7 @@ alongside the HTML so the report works offline and in CI artifact viewers.
 
 from __future__ import annotations
 
-import contextlib
+import os
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -36,26 +36,6 @@ def _compute_sort_key(record: ResultRecord) -> tuple[int, str]:
     return priority, record.test_name
 
 
-def _is_file(path: Path) -> bool:
-    """Return whether *path* is a file, `False` when that cannot be checked.
-
-    Before Python 3.14, `Path.is_file()` returns `False` for a path that
-    leads to no file but raises the other errors of its `stat` call, such as
-    a file name too long for the filesystem (`ENAMETOOLONG`) or a directory
-    that may not be searched (`EACCES`). From 3.14 on it returns `False` for
-    those too, as this does on every version.
-
-    Args:
-        path: The path to check.
-
-    Returns:
-        Whether *path* is a regular file, or a symbolic link to one.
-    """
-    with contextlib.suppress(OSError):
-        return path.is_file()
-    return False  # pragma: <3.14 cover
-
-
 def _find_images_on_disk(records: list[ResultRecord], results_dir: Path) -> set[str]:
     """Return the image paths of *records* that name a file beside the report.
 
@@ -73,11 +53,20 @@ def _find_images_on_disk(records: list[ResultRecord], results_dir: Path) -> set[
     Returns:
         The paths, as the records hold them, of the images found.
     """
-    return {
+    # A set first: a byte-identical match names one file as two images.
+    paths = {
         path
         for record in records
         for path in (record.baseline_image, record.diff_image, record.result_image)
-        if path is not None and _is_file(results_dir / path)
+        if path is not None
+    }
+    # Not `Path.is_file`, which before Python 3.14 raises the `stat` errors
+    # other than "not found" (`ENAMETOOLONG`, `EACCES`): `os.path.isfile`
+    # returns `False` for every one, on every version.
+    return {
+        path
+        for path in paths
+        if os.path.isfile(results_dir / path)  # ruff: ignore[os-path-isfile]
     }
 
 

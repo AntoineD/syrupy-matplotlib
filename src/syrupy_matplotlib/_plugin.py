@@ -582,8 +582,6 @@ class Plugin:
         try:
             result = yield
         except BaseException:
-            # Raised now, an error of this plugin's would take the place of
-            # the one going on.
             with contextlib.suppress(Exception):
                 self._finish_session(session, clean=False)
             raise
@@ -599,11 +597,10 @@ class Plugin:
         """Print an image counts summary at the end of the run.
 
         Runs only on the xdist controller (or in non-xdist mode), where it
-        also names the workers whose comparisons the counts miss — when a
-        worker handed over a comparison at all, so that a suite comparing no
-        image hears nothing of a worker that crashed. With ``-v`` (or higher
-        verbosity), each bucket is expanded to list the pytest node ids that
-        landed in it.
+        also prints the sentence `_xdist.XdistCoordinator.describe_lost_workers`
+        returns, naming the workers whose comparisons the counts miss. With
+        ``-v`` (or higher verbosity), each bucket is expanded to list the
+        pytest node ids that landed in it.
 
         Args:
             terminalreporter: Pytest's terminal reporter.

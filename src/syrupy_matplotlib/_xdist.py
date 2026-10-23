@@ -134,7 +134,8 @@ class XdistCoordinator:
             `None` when every worker's records were merged, or when no worker
             handed over a single record.
         """
-        if not self._received_records:
+        lost = len(self._pending_workers) + len(self._unreadable_workers)
+        if not (self._received_records and lost):
             return None
         died = []
         finished = []
@@ -153,9 +154,6 @@ class XdistCoordinator:
             f"read ({error})"
             for worker_id, error in self._unreadable_workers.items()
         )
-        if not causes:
-            return None
-        lost = len(self._pending_workers) + len(self._unreadable_workers)
         return (
             f"{', and '.join(causes)}; any comparisons "
             f"{'they' if lost > 1 else 'it'} ran are missing from the image "

@@ -51,27 +51,25 @@ def run_comparison(
         An `ImageResult` describing the outcome and any diagnostic paths
         for the HTML report.
     """
-    if test_bytes == baseline_bytes:
-        # Identical bytes decode to identical pixels: skip compare_images'
-        # double PNG decode (~8 ms/pair), which report mode would otherwise
-        # pay for every passing test. Nor are there two images to keep: one
-        # file stands for both, which halves what report mode writes for a
-        # green suite.
-        if not keep_on_match:
-            return ImageResult(status=ImageMatchStatus.MATCH, tolerance=tolerance)
-        diff_dir.mkdir(parents=True, exist_ok=True)
-        image_path = diff_dir / f"{stem}.{ext}"
-        image_path.write_bytes(test_bytes)
-        return ImageResult(
-            status=ImageMatchStatus.MATCH,
-            tolerance=tolerance,
-            actual_path=image_path,
-            baseline_path=image_path,
-        )
+    # Identical bytes decode to identical pixels: skip compare_images' double
+    # PNG decode (~8 ms/pair), which report mode would otherwise pay for every
+    # passing test. Nor are there two images to keep: one file stands for
+    # both, which halves what report mode writes for a green suite.
+    identical = test_bytes == baseline_bytes
+    if identical and not keep_on_match:
+        return ImageResult(status=ImageMatchStatus.MATCH, tolerance=tolerance)
 
     diff_dir.mkdir(parents=True, exist_ok=True)
     actual_path = diff_dir / f"{stem}.{ext}"
     actual_path.write_bytes(test_bytes)
+
+    if identical:
+        return ImageResult(
+            status=ImageMatchStatus.MATCH,
+            tolerance=tolerance,
+            actual_path=actual_path,
+            baseline_path=actual_path,
+        )
 
     if baseline_bytes is None:
         return ImageResult(

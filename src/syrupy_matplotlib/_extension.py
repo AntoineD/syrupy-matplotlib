@@ -450,21 +450,6 @@ class MplFigureExtension(SingleFileSnapshotExtension):
                 self._note_variant_dirs(Path(self._mpl_snapshot_dir))
             return unchanged
 
-        # Bytes-equality fast path: deterministic rendering means identical
-        # figures produce identical PNG bytes, so we can short-circuit the
-        # disk I/O + compare_images() for the common green-path case.
-        if (
-            baseline_bytes is not None
-            and test_bytes == baseline_bytes
-            and not self._mpl_keep_match_artifacts
-        ):
-            self._mpl_last_failure_message = None
-            self._record(
-                stem,
-                ImageResult(status=ImageMatchStatus.MATCH, tolerance=params.tolerance),
-            )
-            return True
-
         artifact_dir = self._require_artifact_dir()
         result = run_comparison(
             test_bytes=test_bytes,
