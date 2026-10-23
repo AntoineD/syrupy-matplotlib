@@ -21,16 +21,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   xdist instead of `_results-*.json` files in the report directory; any
   such files an earlier version left are deleted when a session starts.
   Workers on another filesystem (`--tx ssh=...`) now count in the summary
-  and reports too; their images still stay on the worker hosts. A worker
-  running a version of the plugin that records results differently is set
-  aside and named in the terminal summary, and the other workers still
-  count.
+  and reports too; their images still stay on the worker hosts, so the HTML
+  report gives their paths instead of showing them. A worker running a
+  version of the plugin that records results differently is set aside and
+  named in the terminal summary, and the other workers still count.
 - The reports are now written, and an xdist worker hands its results over,
   after every plain `pytest_sessionfinish` hook, conftest ones included,
   so that xdist has shut its workers down first whatever the hook order.
-  This happens even when one of those hooks fails. A hook that reads
+  This happens even when one of those hooks fails, though a
+  `--snapshot-matplotlib-pin-variant` run then deletes no orphaned variant:
+  that takes a clean run. A hook that reads
   `figure-report/` must wrap `pytest_sessionfinish`
-  (`@pytest.hookimpl(wrapper=True)`) and read after its `yield`.
+  (`@pytest.hookimpl(wrapper=True)`, without `trylast`) and read after its
+  `yield`.
 
 ### Fixed
 

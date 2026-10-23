@@ -121,6 +121,10 @@ def test_report_urlencodes_image_paths(tmp_path: Path) -> None:
     An unencoded `test_plot[q#1].png` src stops at the `#` — the browser
     requests `test_plot[q` and the report card shows a broken image.
     """
+    # Linked only when it is in the report directory.
+    image = tmp_path / "test_plots" / "test_plot[q#1].png"
+    image.parent.mkdir()
+    image.write_bytes(b"")
     c = ResultCollector()
     c.record(
         ResultRecord(
@@ -132,6 +136,46 @@ def test_report_urlencodes_image_paths(tmp_path: Path) -> None:
     body = generate_html_report(c, tmp_path).read_text()
     assert 'src="test_plots/test_plot%5Bq%231%5D.png"' in body
     assert 'src="test_plots/test_plot[q#1].png"' not in body
+
+
+def test_report_names_images_missing_from_the_report_directory(
+    tmp_path: Path,
+) -> None:
+    """An image the report directory lacks is named, not linked as broken.
+
+    An xdist worker on another host (`--tx ssh=...`) keeps its images: its
+    records name them by a path that leads nowhere beside the report.
+    """
+    here = tmp_path / "test_plots" / "test_here.png"
+    here.parent.mkdir()
+    here.write_bytes(b"")
+    collector = ResultCollector(results_root=tmp_path)
+    collector.record(
+        ResultRecord(
+            test_name="test_plots.py::test_here",
+            image_status=ImageMatchStatus.MISSING.value,
+            result_image="test_plots/test_here.png",
+        )
+    )
+    collector.record(
+        ResultRecord(
+            test_name="test_plots.py::test_remote",
+            image_status=ImageMatchStatus.DIFF.value,
+            result_image="test_plots/test_remote.png",
+            baseline_image="test_plots/test_remote-expected.png",
+            diff_image="test_plots/test_remote-diff.png",
+        )
+    )
+
+    body = generate_failed_only_html_report(collector, tmp_path).read_text()
+
+    assert body.count("<img ") == 1
+    assert 'src="test_plots/test_here.png"' in body
+    for name in ("test_remote", "test_remote-expected", "test_remote-diff"):
+        assert (
+            '<p class="img-missing">Not in the report directory: '
+            f"<code>test_plots/{name}.png</code></p>"
+        ) in body
 
 
 def test_reports_label_the_baseline_variant(tmp_path: Path) -> None:

@@ -560,8 +560,11 @@ class Plugin:
 
         A wrapped implementation that raises does not cancel any of this:
         one plugin's failure must not cost the run the records of a worker,
-        or the reports. The exception then goes on as it came, and is the
-        one pytest reports, even should this work fail too.
+        or the reports. It does cancel the deletion of orphaned variants
+        (`_prune_orphaned_variants`), which takes a clean run: this one ends
+        in a traceback, without the terminal summary that would list them.
+        The exception then goes on as it came, and is the one pytest
+        reports, even should this work fail too.
 
         Args:
             session: The current pytest session.
@@ -580,9 +583,9 @@ class Plugin:
             # Raised now, an error of this plugin's would take the place of
             # the one going on.
             with contextlib.suppress(Exception):
-                self._finish_session(session, exitstatus)
+                self._finish_session(session, clean=False)
             raise
-        self._finish_session(session, exitstatus)
+        self._finish_session(session, clean=exitstatus == 0)
         return result
 
     def pytest_terminal_summary(
@@ -621,7 +624,7 @@ class Plugin:
         self._report_pruned_variants(terminalreporter)
         self._warn_about_stale_variants(terminalreporter)
 
-    def _finish_session(self, session: pytest.Session, exitstatus: int) -> None:
+    def _finish_session(self, session: pytest.Session, *, clean: bool) -> None:
         """Write the configured reports, or hand a worker's records over.
 
         Skipped under ``--collect-only`` — no comparisons ran, and an empty
@@ -629,8 +632,9 @@ class Plugin:
 
         Args:
             session: The current pytest session.
-            exitstatus: Session exit code; a variant-writing run prunes
-                orphaned variants only when it is zero.
+            clean: Whether the session exits with status zero and every other
+                `pytest_sessionfinish` implementation returned; a
+                variant-writing run prunes orphaned variants only then.
         """
         if session.config.option.collectonly:
             return
@@ -644,7 +648,7 @@ class Plugin:
         # *because* a canonical baseline went missing, and deleting the variant
         # that reported it would destroy the copy the user is about to restore
         # the canonical baseline from.
-        if self.config.write_variants and exitstatus == 0:
+        if self.config.write_variants and clean:
             self._pruned_variants = _prune_orphaned_variants(
                 session, self.config.variant
             )

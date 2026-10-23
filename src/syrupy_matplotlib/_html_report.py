@@ -35,9 +35,33 @@ def _compute_sort_key(record: ResultRecord) -> tuple[int, str]:
     return priority, record.test_name
 
 
+def _find_images_on_disk(records: list[ResultRecord], results_dir: Path) -> set[str]:
+    """Return the image paths of *records* that name a file beside the report.
+
+    An xdist worker on another host (`--tx ssh=...`) writes its images on
+    that host: its records name them, but the report, written on the
+    controller, could only link them as broken images.
+
+    Args:
+        records: The records the report shows.
+        results_dir: Directory the report is written to, which the records'
+            relative image paths resolve against.
+
+    Returns:
+        The paths, as the records hold them, of the images found.
+    """
+    return {
+        path
+        for record in records
+        for path in (record.baseline_image, record.diff_image, record.result_image)
+        if path is not None and (results_dir / path).is_file()
+    }
+
+
 def _render(
     template_name: str,
     collector: ResultCollector,
+    results_dir: Path,
     *,
     records_filter: Callable[[ResultRecord], bool] | None = None,
 ) -> str:
@@ -47,6 +71,8 @@ def _render(
         template_name: Jinja template filename in the package's
             ``templates/`` directory.
         collector: Accumulated test results for the session.
+        results_dir: Directory the report is written to; a template that
+            shows images links only those found there.
         records_filter: Optional predicate; when given, only records for
             which it returns ``True`` are rendered, and the summary is
             recomputed from that subset.
@@ -68,7 +94,11 @@ def _render(
         filtered = [r for r in collector.records if records_filter(r)]
         records = sorted(filtered, key=_compute_sort_key)
         summary = RunSummary.compute(filtered)
-    return template.render(summary=summary, records=records)
+    return template.render(
+        summary=summary,
+        records=records,
+        images_on_disk=_find_images_on_disk(records, results_dir),
+    )
 
 
 def generate_html_report(
@@ -94,7 +124,9 @@ def generate_html_report(
     results_dir.mkdir(parents=True, exist_ok=True)
     out = results_dir / "report.html"
     out.write_text(
-        _render("report.html.jinja2", collector, records_filter=records_filter),
+        _render(
+            "report.html.jinja2", collector, results_dir, records_filter=records_filter
+        ),
         encoding="utf-8",
     )
 
@@ -135,5 +167,7 @@ def generate_basic_html_report(collector: ResultCollector, results_dir: Path) ->
     """
     results_dir.mkdir(parents=True, exist_ok=True)
     out = results_dir / "report-basic.html"
-    out.write_text(_render("basic.html.jinja2", collector), encoding="utf-8")
+    out.write_text(
+        _render("basic.html.jinja2", collector, results_dir), encoding="utf-8"
+    )
     return out

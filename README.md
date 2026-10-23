@@ -511,7 +511,9 @@ The comparison images are written by the workers into a single
 `figure-report/` directory, so the reports assume a **shared (or local)
 filesystem** — the common single-host `-n auto` case. Distributed runs that
 place workers on separate filesystems (e.g. `--tx ssh=...`) still count those
-workers' comparisons, but their images stay on the worker hosts.
+workers' comparisons, but their images stay on the worker hosts, in their own
+report directories, and the HTML report gives the path of each instead of
+showing it.
 
 ## Custom fixture wrappers
 

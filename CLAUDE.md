@@ -104,7 +104,7 @@ Variants are handled *around* syrupy, not through it, and this is load-bearing. 
 - `read_snapshot_data_from_location` substitutes the variant's bytes;
 - `_decide_variant_write` writes the variant file itself and returns `True` (a `False` return would make syrupy write, at the canonical path, and report every pinned figure as a failure);
 - `VARIANT_ROOT_DIRNAME` (`_config.py`) keeps variants out of `__snapshots__/` entirely, since a variant for another environment is unused there by definition;
-- `_plugin._prune_orphaned_variants` replaces syrupy's unused-snapshot cleanup for variants, deleting those with no canonical baseline left. It runs only on a clean pin run — a failed one may be failing *because* a canonical baseline went missing.
+- `_plugin._prune_orphaned_variants` replaces syrupy's unused-snapshot cleanup for variants, deleting those with no canonical baseline left. It runs only on a clean pin run — a failed one may be failing *because* a canonical baseline went missing — and not when another `pytest_sessionfinish` implementation raised, which ends the run in a traceback without the terminal summary that lists the deletions.
 
 `MplFigureExtension.discover_snapshots` drops anything below the module directory, which is where variants used to live.
 

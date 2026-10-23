@@ -135,6 +135,50 @@ def make_variant(pytester: pytest.Pytester, canonical: str, variant: str) -> Non
     pytester.runpytest("--snapshot-update", PIN).assert_outcomes(passed=1)
 
 
+def make_orphaned_variant(pytester: pytest.Pytester) -> Path:
+    """Leave a variant baseline behind the test it belonged to.
+
+    Pins a variant for the second of two parametrizations, then retires that
+    one and lets a canonical re-baseline delete its canonical baseline.
+
+    Args:
+        pytester: The pytester fixture.
+
+    Returns:
+        Path to the variant, which no canonical baseline backs any more.
+    """
+    two_tests = textwrap.dedent("""\
+        import matplotlib.pyplot as plt
+        import pytest
+
+        @pytest.mark.parametrize("n", [1, 2])
+        def test_fig(snapshot_matplotlib, n):
+            fig, ax = plt.subplots()
+            ax.plot([1, 2, 3]) if n == 1 else ax.scatter([1, 2], [2, 1])
+            assert fig == snapshot_matplotlib
+    """)
+    pytester.makepyfile(test_plots=two_tests)
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=2)
+    pytester.makepyfile(
+        test_plots=two_tests.replace(
+            "ax.scatter([1, 2], [2, 1])", "ax.bar([1, 2], [2, 1])"
+        )
+    )
+    pytester.runpytest("--snapshot-update", PIN).assert_outcomes(passed=2)
+    orphan = variant_path(pytester).parent / "test_fig[2].png"
+    assert orphan.exists()
+    # Retire the second parametrization.
+    pytester.makepyfile(
+        test_plots=two_tests.replace("[1, 2]", "[1]", 1).replace(
+            "ax.plot([1, 2, 3]) if n == 1 else ax.scatter([1, 2], [2, 1])",
+            "ax.plot([1, 2, 3])",
+        )
+    )
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
+    assert orphan.exists(), "a canonical re-baseline must leave variants alone"
+    return orphan
+
+
 def read_records(pytester: pytest.Pytester) -> dict:
     """Return the `results` mapping of the JSON report.
 
@@ -525,35 +569,7 @@ def test_pin_run_clears_orphaned_variants(pytester: pytest.Pytester) -> None:
     variant-writing run sweeps the tag directory for variants left without a
     canonical baseline, which is what makes them unusable.
     """
-    two_tests = textwrap.dedent("""\
-        import matplotlib.pyplot as plt
-        import pytest
-
-        @pytest.mark.parametrize("n", [1, 2])
-        def test_fig(snapshot_matplotlib, n):
-            fig, ax = plt.subplots()
-            ax.plot([1, 2, 3]) if n == 1 else ax.scatter([1, 2], [2, 1])
-            assert fig == snapshot_matplotlib
-    """)
-    pytester.makepyfile(test_plots=two_tests)
-    pytester.runpytest("--snapshot-update").assert_outcomes(passed=2)
-    pytester.makepyfile(
-        test_plots=two_tests.replace(
-            "ax.scatter([1, 2], [2, 1])", "ax.bar([1, 2], [2, 1])"
-        )
-    )
-    pytester.runpytest("--snapshot-update", PIN).assert_outcomes(passed=2)
-    orphan = variant_path(pytester).parent / "test_fig[2].png"
-    assert orphan.exists()
-    # Retire the second parametrization.
-    pytester.makepyfile(
-        test_plots=two_tests.replace("[1, 2]", "[1]", 1).replace(
-            "ax.plot([1, 2, 3]) if n == 1 else ax.scatter([1, 2], [2, 1])",
-            "ax.plot([1, 2, 3])",
-        )
-    )
-    pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
-    assert orphan.exists(), "a canonical re-baseline must leave variants alone"
+    orphan = make_orphaned_variant(pytester)
 
     result = pytester.runpytest("--snapshot-update", PIN)
 
@@ -564,6 +580,28 @@ def test_pin_run_clears_orphaned_variants(pytester: pytest.Pytester) -> None:
     # Not through `fnmatch_lines`: a parametrize id makes the path a glob.
     assert str(orphan) in result.stdout.str()
     assert not orphan.exists()
+
+
+def test_pin_run_keeps_orphaned_variants_when_another_session_finish_fails(
+    pytester: pytest.Pytester,
+) -> None:
+    """A pin run that ends in another plugin's traceback deletes no variant.
+
+    Every test passes, but the run is not clean: it ends in that traceback,
+    without the terminal summary that would list the deleted variants.
+    """
+    orphan = make_orphaned_variant(pytester)
+    pytester.makeconftest("""\
+        def pytest_sessionfinish(session):
+            raise RuntimeError("another plugin's session finish failing")
+    """)
+
+    result = pytester.runpytest("--snapshot-update", PIN)
+
+    result.stderr.fnmatch_lines([
+        "RuntimeError: another plugin's session finish failing"
+    ])
+    assert orphan.exists()
 
 
 def test_matching_canonical_writes_nothing(pytester: pytest.Pytester) -> None:
