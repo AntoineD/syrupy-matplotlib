@@ -86,6 +86,7 @@ def test_no_xdist_plugin_report_path(pytester: pytest.Pytester) -> None:
 #: `REORDERING` is "none", it first replays a change that would put xdist's
 #: session finish after this plugin's, were this plugin's ordered by
 #: registration: xdist marking it `trylast`, or this plugin registered last.
+#: The controller's session finish starts by creating a `finishing` file.
 INTERRUPTING_CONFTEST = textwrap.dedent("""\
     import pytest
 
@@ -96,6 +97,10 @@ INTERRUPTING_CONFTEST = textwrap.dedent("""\
         def pytest_runtest_logreport(self, report):
             if report.when == "call":
                 raise KeyboardInterrupt
+
+        @pytest.hookimpl(tryfirst=True)
+        def pytest_sessionfinish(self, session):
+            (session.config.rootpath / "finishing").touch()
 
 
     # `trylast`, to run once xdist has registered its session.
@@ -131,15 +136,17 @@ def test_xdist_keeps_worker_records_when_controller_interrupted(
     arrive all the same as they shut down, and must reach the summary and
     the report. Four tests on two workers are all sent out at once, so the
     workers run every one of them whatever the controller does. The last
-    one sleeps: its worker is still busy when the controller finishes, so
-    its records come in only while xdist's session finish waits for it to
-    exit — which must therefore run before the reports are written, however
-    the plugins were registered and whether xdist's implementation is
-    `trylast` or not.
+    one waits for the controller's session finish to start: its worker is
+    still busy then, so its records come in only while xdist's session
+    finish waits for it to exit — which must therefore run before the
+    reports are written, however the plugins were registered and whether
+    xdist's implementation is `trylast` or not.
     """
     pytester.makepyfile(
         test_plots=textwrap.dedent("""\
+            import os
             import time
+            from pathlib import Path
 
             import matplotlib.pyplot as plt
             import pytest
@@ -148,8 +155,12 @@ def test_xdist_keeps_worker_records_when_controller_interrupted(
             def test_plots(snapshot_matplotlib, n):
                 fig, ax = plt.subplots(); ax.plot([0, n])
                 assert fig == snapshot_matplotlib
-                if n == 4:
-                    time.sleep(1)
+                if n == 4 and "PYTEST_XDIST_WORKER" in os.environ:
+                    finishing = Path(__file__).with_name("finishing")
+                    deadline = time.monotonic() + 30
+                    while not finishing.exists():
+                        assert time.monotonic() < deadline, "no session finish"
+                        time.sleep(0.01)
         """)
     )
     pytester.runpytest("--snapshot-update", "-p", "no:xdist").assert_outcomes(passed=4)

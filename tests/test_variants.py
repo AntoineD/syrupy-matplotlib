@@ -141,6 +141,20 @@ def copy_canonical_to(pytester: pytest.Pytester, target: Path) -> None:
     target.write_bytes(canonical_path(pytester).read_bytes())
 
 
+def strip_assertion(source: str) -> str:
+    """Return a `PLOT_*` source without its assertion, for auto-assert to make.
+
+    Args:
+        source: Test source asserting its figure explicitly.
+
+    Returns:
+        The source without its `assert fig == snapshot_matplotlib` line.
+    """
+    stripped = source.replace("    assert fig == snapshot_matplotlib\n", "")
+    assert stripped != source, "no assertion to strip"
+    return stripped
+
+
 def make_changed(pytester: pytest.Pytester, canonical: str, changed: str) -> None:
     """Baseline the module drawing *canonical*, then leave it drawing *changed*.
 
@@ -389,19 +403,11 @@ def test_fallback_failure_reports_canonical(
         pytester: The pytester fixture.
         explicit: Whether the test asserts explicitly or relies on auto-assert.
     """
-    source = (
-        PLOT_A
-        if explicit
-        else PLOT_A.replace("        assert fig == snapshot_matplotlib\n", "")
+    make_changed(
+        pytester,
+        canonical=PLOT_A if explicit else strip_assertion(PLOT_A),
+        changed=PLOT_B if explicit else strip_assertion(PLOT_B),
     )
-    pytester.makepyfile(test_plots=source)
-    pytester.runpytest("--snapshot-update")
-    changed = (
-        PLOT_B
-        if explicit
-        else PLOT_B.replace("        assert fig == snapshot_matplotlib\n", "")
-    )
-    pytester.makepyfile(test_plots=changed)
 
     result = pytester.runpytest("--snapshot-matplotlib-report=json")
 
@@ -421,10 +427,11 @@ def test_variant_preferred_on_both_assertion_paths(
         pytester: The pytester fixture.
         explicit: Whether the test asserts explicitly or relies on auto-assert.
     """
-    strip = "        assert fig == snapshot_matplotlib\n"
-    canonical = PLOT_A if explicit else PLOT_A.replace(strip, "")
-    variant = PLOT_B if explicit else PLOT_B.replace(strip, "")
-    make_variant(pytester, canonical=canonical, variant=variant)
+    make_variant(
+        pytester,
+        canonical=PLOT_A if explicit else strip_assertion(PLOT_A),
+        variant=PLOT_B if explicit else strip_assertion(PLOT_B),
+    )
 
     pytester.runpytest().assert_outcomes(passed=1)
 

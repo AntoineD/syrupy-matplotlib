@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import json
 import textwrap
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    import pytest
+import pytest
 
 SIMPLE_TEST = textwrap.dedent("""\
     import matplotlib.pyplot as plt
@@ -255,25 +253,32 @@ def test_set_defaults_applies_to_every_assertion(pytester: pytest.Pytester) -> N
 
 
 def test_unknown_policy_kwarg_rejected(pytester: pytest.Pytester) -> None:
-    """Removed `policy=` kwarg raises a TypeError at call time."""
+    """Removed `policy=` kwarg raises a TypeError at call time.
+
+    The test draws no figure: comparing one against its missing baseline
+    would fail it whether the kwarg is rejected or not.
+    """
     pytester.makepyfile(
         test_plots=textwrap.dedent("""\
-            import matplotlib.pyplot as plt
-
             def test_x(snapshot_matplotlib):
-                fig, ax = plt.subplots(); ax.plot([1, 2, 3])
                 snapshot_matplotlib(policy="image_only")
         """)
     )
     result = pytester.runpytest("-v")
-    assert result.ret != 0
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines([
+        "*TypeError: *got an unexpected keyword argument 'policy'"
+    ])
 
 
 def test_unknown_policy_cli_rejected(pytester: pytest.Pytester) -> None:
     """Removed `--snapshot-matplotlib-policy` is unknown at parse time."""
     pytester.makepyfile(test_plots=SIMPLE_TEST)
     result = pytester.runpytest("--snapshot-matplotlib-policy=image_only")
-    assert result.ret != 0
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([
+        "*unrecognized arguments: --snapshot-matplotlib-policy=image_only"
+    ])
 
 
 # ── remove_text per-call option ──────────────────────────────────────────────
@@ -339,6 +344,10 @@ def test_non_figure_operand_raises(pytester: pytest.Pytester) -> None:
     )
     result = pytester.runpytest("-v")
     result.assert_outcomes(failed=1)
+    # Not the missing baseline, which would fail the test just the same.
+    result.stdout.fnmatch_lines([
+        "*TypeError: snapshot comparison expected a Figure, got list."
+    ])
 
 
 # ── Unused snapshot detection (syrupy's built-in) ───────────────────────────
@@ -353,7 +362,10 @@ def test_unused_snapshot_fails(pytester: pytest.Pytester) -> None:
     orphan.write_bytes(b"not a real png but syrupy treats it as a baseline")
 
     result = pytester.runpytest("-v")
-    assert result.ret != 0
+    # The test passes: what fails the run is the orphan.
+    result.assert_outcomes(passed=1)
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    result.stdout.fnmatch_lines(["*1 snapshot unused*"])
 
 
 def test_png_in_ignore_list_warns(pytester: pytest.Pytester) -> None:
@@ -381,6 +393,9 @@ def test_unused_snapshot_warn_only(pytester: pytest.Pytester) -> None:
 
     result = pytester.runpytest("-v", "--snapshot-warn-unused")
     result.assert_outcomes(passed=1)
+    # The test passes either way: the run's status is what the flag changes.
+    assert result.ret == pytest.ExitCode.OK
+    result.stdout.fnmatch_lines(["*1 snapshot unused*"])
 
 
 # ── Terminal summary ────────────────────────────────────────────────────────
