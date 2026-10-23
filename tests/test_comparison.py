@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import io
+import sys
 from typing import TYPE_CHECKING
 
 import matplotlib.pyplot as plt
-import pytest
 
 from syrupy_matplotlib._comparison import run_comparison
 from syrupy_matplotlib._types import ImageMatchStatus
@@ -14,6 +14,8 @@ from syrupy_matplotlib._types import is_passing
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    import pytest
 
 
 def _png_bytes(data: list[float]) -> bytes:
@@ -97,21 +99,15 @@ def test_run_comparison_diff_keep_on_match_false_keeps_artifacts(
 def test_run_comparison_equal_bytes_skips_decode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Byte-identical images never reach `compare_images`.
+    """Byte-identical images never reach `compare_images`, nor even import it.
 
     Deterministic rendering makes the green path byte-identical, so report
     mode (which calls `run_comparison` for every passing test to keep its
-    artifacts) must not pay the double PNG decode.
+    artifacts) must not pay the double PNG decode — nor the import of
+    `matplotlib.testing.compare`, which probes for external converters by
+    running them. `None` in `sys.modules` makes that import raise.
     """
-    import syrupy_matplotlib._comparison as comparison
-
-    monkeypatch.setattr(
-        comparison,
-        "compare_images",
-        lambda *args, **kwargs: pytest.fail(
-            "compare_images must not be called for identical bytes"
-        ),
-    )
+    monkeypatch.setitem(sys.modules, "matplotlib.testing.compare", None)
     png = _png_bytes([1, 2, 3])
     result = run_comparison(
         test_bytes=png,
@@ -126,6 +122,55 @@ def test_run_comparison_equal_bytes_skips_decode(
     assert result.actual_path.exists()
     assert result.baseline_path is not None
     assert result.baseline_path.exists()
+
+
+def test_run_comparison_equal_bytes_writes_one_file(tmp_path: Path) -> None:
+    """A render byte-identical to its baseline is written once, named twice.
+
+    Report mode keeps both images of every passing comparison; writing the
+    same bytes a second time, as `-expected.png`, doubled the report
+    directory of a green suite for nothing.
+    """
+    png = _png_bytes([1, 2, 3])
+    result = run_comparison(
+        test_bytes=png,
+        baseline_bytes=png,
+        tolerance=0.0,
+        diff_dir=tmp_path,
+        stem="foo",
+        keep_on_match=True,
+    )
+    assert result.actual_path == tmp_path / "foo.png"
+    assert result.baseline_path == result.actual_path
+    assert result.diff_path is None
+    assert list(tmp_path.iterdir()) == [result.actual_path]
+    assert result.actual_path.read_bytes() == png
+
+
+def test_run_comparison_match_within_tolerance_keeps_both_images(
+    tmp_path: Path,
+) -> None:
+    """Different bytes that pass the tolerance still keep two images.
+
+    Only byte-identical images may share a file: these differ, and the
+    report shows what the tolerance let through.
+    """
+    png_a = _png_bytes([1, 2, 3])
+    png_b = _png_bytes([1, 2, 4])
+    result = run_comparison(
+        test_bytes=png_a,
+        baseline_bytes=png_b,
+        tolerance=100.0,
+        diff_dir=tmp_path,
+        stem="foo",
+        keep_on_match=True,
+    )
+    assert result.status == ImageMatchStatus.MATCH
+    assert result.actual_path == tmp_path / "foo.png"
+    assert result.baseline_path == tmp_path / "foo-expected.png"
+    assert result.actual_path.read_bytes() == png_a
+    assert result.baseline_path.read_bytes() == png_b
+    assert result.diff_path is None
 
 
 def _png_bytes_with_figsize(figsize: tuple[float, float]) -> bytes:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import textwrap
 from typing import TYPE_CHECKING
 
@@ -113,6 +114,66 @@ def test_missing_baseline_fails(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(test_plots=SIMPLE_TEST)
     result = pytester.runpytest("-v")
     result.assert_outcomes(failed=1)
+
+
+#: Conftest writing to `imported.json`, as the session finishes, which of
+#: `matplotlib.testing`'s comparison modules the run imported.
+IMPORT_PROBE_CONFTEST = textwrap.dedent("""\
+    import json
+    import sys
+
+    def pytest_sessionfinish(session):
+        imported = [
+            name
+            for name in (
+                "matplotlib.testing.compare",
+                "matplotlib.testing.decorators",
+            )
+            if name in sys.modules
+        ]
+        (session.config.rootpath / "imported.json").write_text(json.dumps(imported))
+""")
+
+
+def read_imported(pytester: pytest.Pytester) -> list[str]:
+    """Return the comparison modules the last run imported.
+
+    Args:
+        pytester: The pytester fixture.
+
+    Returns:
+        What `IMPORT_PROBE_CONFTEST` recorded.
+    """
+    return json.loads((pytester.path / "imported.json").read_text())
+
+
+def test_matching_figures_never_import_the_comparison_machinery(
+    pytester: pytest.Pytester,
+) -> None:
+    """A run whose figures all match byte for byte leaves `compare` unimported.
+
+    Importing `matplotlib.testing.compare` probes for ImageMagick, Ghostscript
+    and Inkscape by running them, which every process using the fixture paid,
+    every xdist worker too, though a byte-identical figure is never handed to
+    `compare_images`. A report run, which keeps the images of passing
+    comparisons, must not import it either. The first figure that differs
+    does, and still fails on its RMS.
+    """
+    pytester.makeconftest(IMPORT_PROBE_CONFTEST)
+    pytester.makepyfile(test_plots=SIMPLE_TEST)
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
+
+    pytester.runpytest().assert_outcomes(passed=1)
+    assert read_imported(pytester) == []
+    pytester.runpytest("--snapshot-matplotlib-report=json").assert_outcomes(passed=1)
+    assert read_imported(pytester) == []
+
+    pytester.makepyfile(test_plots=SIMPLE_TEST.replace("[1, 2, 3]", "[3, 2, 1]"))
+    result = pytester.runpytest()
+
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*Images differ (RMS * > tolerance 0.0):*"])
+    assert read_imported(pytester) == ["matplotlib.testing.compare"]
 
 
 # ── Per-call overrides ──────────────────────────────────────────────────────
@@ -239,7 +300,12 @@ def test_unknown_policy_cli_rejected(pytester: pytest.Pytester) -> None:
 
 
 def test_remove_text_option(pytester: pytest.Pytester) -> None:
-    """`snapshot_matplotlib(remove_text=True)` strips ticks before serializing."""
+    """`snapshot_matplotlib(remove_text=True)` strips ticks before serializing.
+
+    The stripping helper comes from `matplotlib.testing.decorators`, imported
+    only when the option is on: the inner test checks it really ran, in a
+    process where nothing imported that module before.
+    """
     src = textwrap.dedent("""\
         import matplotlib.pyplot as plt
 
@@ -248,6 +314,7 @@ def test_remove_text_option(pytester: pytest.Pytester) -> None:
             ax.set_title("Title to strip")
             ax.plot([1, 2, 3])
             assert fig == snapshot_matplotlib(remove_text=True)
+            assert ax.get_title() == ""
     """)
     pytester.makepyfile(test_plots=src)
     pytester.runpytest("--snapshot-update", "-v").assert_outcomes(passed=1)

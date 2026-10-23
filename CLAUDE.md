@@ -57,7 +57,7 @@ just test                     # compare against baselines
 
 1. **`_plugin.py`** — registers the `snapshot_matplotlib` fixture and a `Plugin` singleton; on session start clears the previous session's reports and images, and any xdist result fragments a version up to 0.3.0 left, from `figure-report/`, on session finish — from a `trylast` wrapper, so after every plain session-finish hook, xdist's included, failing or not, and before the terminal summary — either writes reports or prunes empty `figure-report/` subdirs (whichever applies); an xdist worker instead hands its records to the controller, which has merged every worker's by the time it writes the reports.
 2. **`_figures.py`** — `save_figure_to_bytes()` serializes the figure to PNG bytes once.
-3. **`_comparison.py`** — `run_comparison()` wraps `matplotlib.testing.compare.compare_images()` and returns an immutable `ImageResult`. Match artifacts are unlinked when no report is requested; the controller prunes empty `figure-report/` subdirs at session end.
+3. **`_comparison.py`** — `run_comparison()` wraps `matplotlib.testing.compare.compare_images()` and returns an immutable `ImageResult`. A render byte-identical to its baseline skips it — and its import, which probes for external converters — and is written once, naming one file as both result and baseline. Match artifacts are unlinked when no report is requested; the controller prunes empty `figure-report/` subdirs at session end.
 4. **`_reporting.py`** — collects `ResultRecord` objects; `_json_report.py` / `_html_report.py` consume them at session end.
 
 ### Key modules
@@ -65,11 +65,11 @@ just test                     # compare against baselines
 | Module | Responsibility |
 |---|---|
 | `_types.py` | `ImageMatchStatus`, frozen `ImageResult`, `is_passing()` |
-| `_config.py` | `Config` frozen dataclass; `resolve_config()` merges CLI + INI |
+| `_config.py` | `Config` frozen dataclass; `resolve_config()` merges CLI + INI; `Config.variant` looks the variant tag up on first read (only a pin run does it at configure time) |
 | `_params.py` | `SnapshotParams` per-assertion; `merge()` applies per-call overrides |
 | `_determinism.py` | `deterministic_context()` CM — calls `matplotlib.testing` helpers, manages `SOURCE_DATE_EPOCH` |
 | `_figures.py` | `save_figure_to_bytes()` (PNG via in-memory `BytesIO`) |
-| `_comparison.py` | `run_comparison()` — writes baseline + actual to disk for `compare_images`, unlinks on match when not kept |
+| `_comparison.py` | `run_comparison()` — writes baseline + actual to disk for `compare_images` (imported on first use), a single file for byte-identical ones; unlinks on match when not kept |
 | `_extension.py` | `MplFigureExtension` (syrupy `SingleFileSnapshotExtension`); `serialize`, `matches`, `_record` |
 | `_assertion.py` | `MplSnapshotAssertion` — accepts mpl kwargs on `__call__`, stamps state on extension before `matches()` |
 | `_fixture.py` | `snapshot_matplotlib` fixture; deterministic context + auto-discover/auto-assert/auto-close of figures |

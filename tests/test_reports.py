@@ -235,6 +235,46 @@ CHANGED_TEST = textwrap.dedent("""\
 """)
 
 
+def test_report_keeps_a_matching_figure_once(pytester: pytest.Pytester) -> None:
+    """A render byte-identical to its baseline leaves one image, named twice.
+
+    Report mode keeps both images of every passing comparison; writing the
+    same bytes again as `-expected.png` doubled the report directory of a
+    green suite for nothing. The record still names a result and a baseline
+    image, so both reports show both. A figure that differs keeps its own
+    baseline copy and diff.
+    """
+    pytester.makepyfile(test_plots=REPORT_TEST)
+    pytester.runpytest("--snapshot-update")
+    pytester.makepyfile(test_plots=CHANGED_TEST)
+
+    pytester.runpytest("--snapshot-matplotlib-report=html,json").assert_outcomes(
+        passed=1, failed=1
+    )
+
+    report_dir = pytester.path / "figure-report"
+    pngs = sorted(
+        p.relative_to(report_dir).as_posix() for p in report_dir.rglob("*.png")
+    )
+    assert pngs == [
+        "test_plots/test_one-diff.png",
+        "test_plots/test_one-expected.png",
+        "test_plots/test_one.png",
+        "test_plots/test_two.png",
+    ]
+    records = json.loads((report_dir / "results.json").read_text())["results"]
+    matching = records["test_plots.py::test_two::test_two"]
+    assert matching["result_image"] == "test_plots/test_two.png"
+    assert matching["baseline_image"] == "test_plots/test_two.png"
+    assert matching["diff_image"] is None
+    differing = records["test_plots.py::test_one::test_one"]
+    assert differing["result_image"] == "test_plots/test_one.png"
+    assert differing["baseline_image"] == "test_plots/test_one-expected.png"
+    assert differing["diff_image"] == "test_plots/test_one-diff.png"
+    html = (report_dir / "report.html").read_text(encoding="utf-8")
+    assert html.count('src="test_plots/test_two.png"') == 2
+
+
 def test_green_run_clears_the_previous_failure_report(
     pytester: pytest.Pytester,
 ) -> None:

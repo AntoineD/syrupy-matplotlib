@@ -249,7 +249,10 @@ runs write no report.
 With `--snapshot-matplotlib-report=...`, every comparison's actual and
 baseline images are kept so the report can show pass cards as well, and
 the chosen `report.html` / `report-basic.html` / `results.json` files
-are written alongside (overriding the failed-only default).
+are written alongside (overriding the failed-only default). A render
+byte-identical to its baseline is kept once, as `<stem>.png`: the report
+shows it as both images, and `results.json` names it as both
+`result_image` and `baseline_image`.
 
 > **Note:** Combining a report flag with `--snapshot-update` writes the
 > report but **no images** — update mode regenerates baselines instead of

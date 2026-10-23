@@ -63,7 +63,8 @@ class ImageResult:
     """Path to the saved result image, or `None` when no artifact was written."""
 
     baseline_path: Path | None = None
-    """Path to the baseline image, or `None` when missing."""
+    """Path to the baseline image, or `None` when missing or not written. The
+    same file as `actual_path` when the two images are byte-identical."""
 
     diff_path: Path | None = None
     """Path to the generated diff image, or `None` when not produced."""

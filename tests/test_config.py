@@ -312,6 +312,66 @@ def test_variant_tag_is_empty_without_matplotlib_metadata(
     assert _config.derive_variant_tag() == ""
 
 
+def count_version_lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make matplotlib's version metadata report 9.9.1, counting each lookup.
+
+    Args:
+        monkeypatch: The monkeypatch fixture.
+
+    Returns:
+        The distribution names looked up, in order, as the lookups happen.
+    """
+    lookups: list[str] = []
+
+    def look_up(name: str) -> str:
+        lookups.append(name)
+        return "9.9.1"
+
+    monkeypatch.setattr(_config, "get_distribution_version", look_up)
+    return lookups
+
+
+def test_plain_run_does_not_look_up_the_version(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Configuring a run that pins no variant leaves the metadata unread.
+
+    The lookup takes several milliseconds, which every pytest run of a project
+    with the plugin installed paid at configure time, in every xdist worker
+    too, even a run that never renders a figure. The tag is looked up on first
+    use instead, and only once.
+    """
+    lookups = count_version_lookups(monkeypatch)
+
+    config = pytester.parseconfigure()
+
+    assert lookups == []
+    plugin = config.pluginmanager.get_plugin("syrupy_matplotlib_plugin")
+    assert plugin.config.variant == "mpl-9.9"
+    assert plugin.config.variant == "mpl-9.9"
+    assert lookups == ["matplotlib"]
+
+
+def test_pin_run_looks_up_the_version_once(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pin run looks the tag up as it is configured, and never again.
+
+    It has to, to refuse a run with no tag to pin to; the report header and
+    the pruning of orphaned variants reuse that lookup.
+    """
+    lookups = count_version_lookups(monkeypatch)
+
+    config = pytester.parseconfigure(
+        "--snapshot-update", "--snapshot-matplotlib-pin-variant"
+    )
+
+    assert lookups == ["matplotlib"]
+    plugin = config.pluginmanager.get_plugin("syrupy_matplotlib_plugin")
+    assert plugin.config.variant == "mpl-9.9"
+    assert lookups == ["matplotlib"]
+
+
 def test_pin_without_a_variant_tag_is_an_error(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:

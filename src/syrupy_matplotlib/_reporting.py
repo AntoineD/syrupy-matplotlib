@@ -43,7 +43,8 @@ class ResultRecord:
     """Relative path to the result image from the results root, or `None`."""
 
     baseline_image: str | None = None
-    """Relative path to the baseline image, or `None`."""
+    """Relative path to the baseline image, or `None`. The same file as
+    `result_image` when the two images are byte-identical."""
 
     diff_image: str | None = None
     """Relative path to the diff image, or `None`."""

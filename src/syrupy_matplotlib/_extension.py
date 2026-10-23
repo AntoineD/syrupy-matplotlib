@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING
 from typing import Any
 
 from matplotlib.figure import Figure
-from matplotlib.testing.decorators import remove_ticks_and_titles
 from syrupy.data import SnapshotCollections
 from syrupy.extensions.single_file import SingleFileSnapshotExtension
 from syrupy.extensions.single_file import WriteMode
@@ -380,6 +379,12 @@ class MplFigureExtension(SingleFileSnapshotExtension):
             )
         fig: Figure = data
         if params.remove_text:
+            # Deferred: `matplotlib.testing.decorators` imports
+            # `matplotlib.testing.compare`, which probes for external
+            # converters as it is imported (see `run_comparison`); only this
+            # option should pay for that.
+            from matplotlib.testing.decorators import remove_ticks_and_titles
+
             remove_ticks_and_titles(fig)
 
         png_bytes = save_figure_to_bytes(

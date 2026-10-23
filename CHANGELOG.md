@@ -37,6 +37,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Minimum supported matplotlib is now 3.6 (was 3.5). 3.6 is the first
   release with cp311 wheels, so 3.5 would need a C++ toolchain on the new
   minimum Python.
+- A report run (`--snapshot-matplotlib-report`) keeps a figure that matches
+  its baseline byte for byte once, as `<stem>.png`, instead of also writing
+  `<stem>-expected.png`: `results.json` names that file as both
+  `result_image` and `baseline_image`, and the HTML report shows it twice.
+- pytest starts faster in a project with the plugin installed. matplotlib's
+  version is looked up only when a figure snapshot or a pin run needs it,
+  and `matplotlib.testing.compare`, whose import probes for ImageMagick,
+  Ghostscript and Inkscape by running them, is imported only for a figure
+  that differs from its baseline or for `remove_text`.
 
 ### Removed
 

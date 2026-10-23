@@ -453,8 +453,10 @@ class Plugin:
 
         Called from fixture setup rather than `pytest_configure` so the
         entry-point module never imports the matplotlib-heavy extension at
-        startup. Idempotent — every fixture instance re-stamps the same
-        session values.
+        startup. The first call is also what looks the variant tag up
+        (`Config.variant`), so a run that pins no variant and never requests
+        the fixture never reads matplotlib's version metadata. Idempotent —
+        every fixture instance re-stamps the same session values.
         """
         from ._extension import MplFigureExtension
 
