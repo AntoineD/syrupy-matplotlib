@@ -343,3 +343,77 @@ def test_report_dir_ini_relocates_artifacts(pytester: pytest.Pytester) -> None:
 
     assert (pytester.path / ".figures" / "results.json").exists()
     assert not (pytester.path / "figure-report").exists()
+
+
+#: Conftest whose session finish fails once the tests have run. The session
+#: ends in its traceback, without pytest's terminal summary.
+FAILING_SESSION_FINISH_CONFTEST = """\
+def pytest_sessionfinish(session):
+    raise RuntimeError("another plugin's session finish failing")
+"""
+
+#: The line its traceback ends with.
+FAILING_SESSION_FINISH_ERROR = "RuntimeError: another plugin's session finish failing"
+
+
+def test_report_written_when_another_session_finish_fails(
+    pytester: pytest.Pytester,
+) -> None:
+    """Another plugin's failing session finish does not cost the run its report.
+
+    The report is written once every plain session finish has run, failing
+    or not — as 0.3.0 did, whose session finish ran before a root
+    conftest's.
+    """
+    pytester.makepyfile(test_plots=REPORT_TEST)
+    pytester.runpytest("--snapshot-update")
+    pytester.makeconftest(FAILING_SESSION_FINISH_CONFTEST)
+
+    result = pytester.runpytest("--snapshot-matplotlib-report=json")
+
+    result.stderr.fnmatch_lines([FAILING_SESSION_FINISH_ERROR])
+    data = json.loads((pytester.path / "figure-report" / "results.json").read_text())
+    assert data["summary"]["total"] == 2
+
+
+def test_report_dir_pruned_when_another_session_finish_fails(
+    pytester: pytest.Pytester,
+) -> None:
+    """Another plugin's failing session finish leaves no empty `figure-report/`.
+
+    The green run clears what the failing one left at session start, and
+    prunes the emptied directories at session finish.
+    """
+    pytester.makepyfile(test_plots=REPORT_TEST)
+    pytester.runpytest("--snapshot-update")
+    pytester.makepyfile(test_plots=CHANGED_TEST)
+    pytester.runpytest().assert_outcomes(passed=1, failed=1)
+    assert (pytester.path / "figure-report" / "report.html").exists()
+    pytester.makepyfile(test_plots=REPORT_TEST)
+    pytester.makeconftest(FAILING_SESSION_FINISH_CONFTEST)
+
+    result = pytester.runpytest()
+
+    result.stderr.fnmatch_lines([FAILING_SESSION_FINISH_ERROR])
+    assert not (pytester.path / "figure-report").exists()
+
+
+def test_failing_session_finish_reported_over_report_failure(
+    pytester: pytest.Pytester,
+) -> None:
+    """The report failing too does not hide another plugin's failure.
+
+    `results.json` is a directory here, so writing the report fails, with an
+    error naming it that pytest would report on its own. Raised while the
+    other plugin's error goes on, it would take its place.
+    """
+    pytester.makepyfile(test_plots=REPORT_TEST)
+    pytester.runpytest("--snapshot-update")
+    pytester.makeconftest(FAILING_SESSION_FINISH_CONFTEST)
+    (pytester.path / "figure-report" / "results.json").mkdir(parents=True)
+
+    result = pytester.runpytest("--snapshot-matplotlib-report=json")
+
+    result.stderr.fnmatch_lines([FAILING_SESSION_FINISH_ERROR])
+    result.stderr.no_fnmatch_line("*results.json*")
+    result.stdout.no_fnmatch_line("*results.json*")

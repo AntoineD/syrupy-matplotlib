@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import fields
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -11,10 +12,14 @@ import pytest
 from syrupy_matplotlib._reporting import ResultCollector
 from syrupy_matplotlib._reporting import ResultRecord
 from syrupy_matplotlib._types import ImageMatchStatus
+from syrupy_matplotlib._xdist import _RECORD_FORMAT
 from syrupy_matplotlib._xdist import _WORKEROUTPUT_KEY
 from syrupy_matplotlib._xdist import XdistCoordinator
 from syrupy_matplotlib._xdist import _is_worker
 from syrupy_matplotlib._xdist import publish_worker_results
+
+#: A record as a worker serializes it.
+RECORD = {"test_name": "t::a", "image_status": "match"}
 
 
 def _controller_config() -> MagicMock:
@@ -47,6 +52,26 @@ def _make_collector_with_a_record() -> ResultCollector:
     return collector
 
 
+def _wrap(records: object, record_format: object = _RECORD_FORMAT) -> str:
+    """Return a worker's payload holding *records* in *record_format*."""
+    return json.dumps({"format": record_format, "records": records})
+
+
+def _make_node_with_a_record(worker_id: str) -> SimpleNamespace:
+    """Make a worker that handed over a record, as in a session comparing images."""
+    return _make_worker_node(
+        worker_id, workeroutput=_publish(_make_collector_with_a_record())
+    )
+
+
+def _merge(coordinator: XdistCoordinator, *nodes: SimpleNamespace) -> None:
+    """Run the workers *nodes* through a session, then merge their records."""
+    for node in nodes:
+        coordinator.pytest_testnodeready(node)
+        coordinator.pytest_testnodedown(node)
+    coordinator.merge_pending_records()
+
+
 def test_is_worker_detects_workerinput() -> None:
     assert _is_worker(_worker_config()) is True
     assert _is_worker(_controller_config()) is False
@@ -76,12 +101,14 @@ def test_coordinator_does_not_lose_worker_without_records() -> None:
     """A worker that ran no comparison still publishes, and is not lost."""
     controller = ResultCollector()
     coordinator = XdistCoordinator(controller)
-    node = _make_worker_node("gw0", workeroutput=_publish(ResultCollector()))
 
-    coordinator.pytest_testnodeready(node)
-    coordinator.pytest_testnodedown(node)
+    _merge(
+        coordinator,
+        _make_worker_node("gw0", workeroutput=_publish(ResultCollector())),
+        _make_node_with_a_record("gw1"),
+    )
 
-    assert controller.records == []
+    assert controller.records == _make_collector_with_a_record().records
     assert coordinator.describe_lost_workers() is None
 
 
@@ -90,8 +117,8 @@ def test_coordinator_does_not_lose_worker_without_records() -> None:
     [
         # Crashed: xdist never received the worker's "finished" event.
         ({}, "died before handing over"),
-        # Finished without publishing, e.g. another plugin's session finish
-        # failed on the worker.
+        # Finished without publishing, e.g. another plugin's session-finish
+        # wrapper failed on the worker before this plugin's could start.
         ({"workeroutput": {"exitstatus": 1}}, "finished without handing over"),
     ],
 )
@@ -100,11 +127,10 @@ def test_coordinator_names_worker_that_never_published(
 ) -> None:
     """A worker that finished is not said to have died."""
     coordinator = XdistCoordinator(ResultCollector())
-    node = _make_worker_node("gw3", **attrs)
 
-    coordinator.pytest_testnodeready(node)
-    coordinator.pytest_testnodedown(node)
-    coordinator.merge_pending_records()
+    _merge(
+        coordinator, _make_node_with_a_record("gw0"), _make_worker_node("gw3", **attrs)
+    )
 
     assert coordinator.describe_lost_workers() == (
         f"xdist worker gw3 {fate} its results; any comparisons it ran are "
@@ -124,6 +150,7 @@ def test_coordinator_names_worker_down_twice_once() -> None:
     coordinator.pytest_testnodeready(node)
     coordinator.pytest_testnodedown(node)
     coordinator.pytest_testnodedown(node)
+    _merge(coordinator, _make_node_with_a_record("gw1"))
 
     assert coordinator.describe_lost_workers() == (
         "xdist worker gw0 finished without handing over its results; any "
@@ -136,6 +163,7 @@ def test_coordinator_names_worker_down_before_ready() -> None:
     coordinator = XdistCoordinator(ResultCollector())
 
     coordinator.pytest_testnodedown(_make_worker_node("gw5"))
+    _merge(coordinator, _make_node_with_a_record("gw0"))
 
     assert coordinator.describe_lost_workers() == (
         "xdist worker gw5 died before handing over its results; any "
@@ -167,7 +195,7 @@ def test_coordinator_names_worker_never_reported_down() -> None:
     coordinator = XdistCoordinator(ResultCollector())
     coordinator.pytest_testnodeready(_make_worker_node("gw1"))
 
-    coordinator.merge_pending_records()
+    _merge(coordinator, _make_node_with_a_record("gw0"))
 
     assert coordinator.describe_lost_workers() == (
         "xdist worker gw1 died before handing over its results; any "
@@ -178,20 +206,26 @@ def test_coordinator_names_worker_never_reported_down() -> None:
 def test_coordinator_names_every_lost_worker_in_one_sentence() -> None:
     """Each way of losing a worker's records is told apart, in one line."""
     coordinator = XdistCoordinator(ResultCollector())
-    for node in (
+
+    _merge(
+        coordinator,
         _make_worker_node("gw1"),
         _make_worker_node("gw3"),
         _make_worker_node("gw4", workeroutput={"exitstatus": 0}),
-        _make_worker_node("gw2", workeroutput={_WORKEROUTPUT_KEY: "[]"}),
-    ):
-        coordinator.pytest_testnodeready(node)
-        coordinator.pytest_testnodedown(node)
+        _make_worker_node(
+            "gw2",
+            workeroutput={
+                _WORKEROUTPUT_KEY: _wrap({"t::a": RECORD}, _RECORD_FORMAT + 1)
+            },
+        ),
+    )
 
     assert coordinator.describe_lost_workers() == (
         "xdist workers gw1, gw3 died before handing over their results, and "
         "xdist worker gw4 finished without handing over its results, and "
         "xdist worker gw2 handed over results that could not be read "
-        "(AttributeError: 'list' object has no attribute 'items'); any "
+        f"(ValueError: record format {_RECORD_FORMAT + 1} instead of "
+        f"{_RECORD_FORMAT}, from another version of syrupy-matplotlib); any "
         "comparisons they ran are missing from the image counts and the "
         "reports."
     )
@@ -200,31 +234,27 @@ def test_coordinator_names_every_lost_worker_in_one_sentence() -> None:
 @pytest.mark.parametrize(
     ("payload", "error"),
     [
-        # Another version of the plugin, whose records have other fields.
+        # Another version of the plugin, whose records are in another format.
+        (_wrap({"t::a": RECORD}, _RECORD_FORMAT + 1), "ValueError"),
+        # Records from before they were tagged with their format.
+        (json.dumps({"t::a": RECORD}), "KeyError"),
+        # In this format, but with a field this version does not know.
         (
-            json.dumps({
-                "t::a": {
-                    "test_name": "t::a",
-                    "image_status": "match",
-                    "renamed_field": None,
-                },
-                "t::b": {"test_name": "t::b", "image_status": "match"},
-            }),
+            _wrap({"t::a": RECORD, "t::b": {**RECORD, "renamed_field": None}}),
             "TypeError",
         ),
-        # Another version of the plugin, with a status this one lacks.
+        # In this format, but with a status this version does not know.
         (
-            json.dumps({
-                "t::a": {"test_name": "t::a", "image_status": "match"},
-                "t::b": {"test_name": "t::b", "image_status": "variant-generated"},
-            }),
+            _wrap({"t::a": RECORD, "t::b": {**RECORD, "image_status": "other"}}),
             "ValueError",
         ),
+        # In this format, but not a mapping of records.
+        (_wrap(["t::a"]), "AttributeError"),
         ("{not json", "JSONDecodeError"),
-        # Valid JSON, but not a mapping of records.
-        (json.dumps(["t::a"]), "AttributeError"),
-        # The mapping itself rather than JSON text.
-        ({"t::a": {}}, "TypeError"),
+        # Valid JSON, but not an envelope.
+        (json.dumps(["t::a"]), "TypeError"),
+        # The envelope itself rather than JSON text.
+        ({"format": _RECORD_FORMAT, "records": {}}, "TypeError"),
     ],
 )
 def test_coordinator_sets_aside_records_it_cannot_read(
@@ -232,20 +262,103 @@ def test_coordinator_sets_aside_records_it_cannot_read(
 ) -> None:
     """Unreadable records cost their own worker's comparisons, nothing more.
 
-    Raising from `pytest_testnodedown` would end xdist's test loop, and the
-    session, with an INTERNALERROR and no summary; letting a record through
-    that the reports cannot read would end the session as they are written.
+    Raising from session finish would end the session in a traceback,
+    without the reports or the summary; letting a record through that the
+    reports cannot read would end it as they are written.
     """
     controller = ResultCollector()
     coordinator = XdistCoordinator(controller)
-    node = _make_worker_node("gw0", workeroutput={_WORKEROUTPUT_KEY: payload})
-    coordinator.pytest_testnodeready(node)
 
-    coordinator.pytest_testnodedown(node)
+    _merge(
+        coordinator,
+        _make_worker_node("gw0", workeroutput={_WORKEROUTPUT_KEY: payload}),
+        _make_node_with_a_record("gw1"),
+    )
 
-    assert controller.records == []
+    assert controller.records == _make_collector_with_a_record().records
     message = coordinator.describe_lost_workers()
     assert message is not None
     assert message.startswith(
         f"xdist worker gw0 handed over results that could not be read ({error}: "
+    )
+
+
+@pytest.mark.parametrize(
+    "record_format",
+    [
+        _RECORD_FORMAT,
+        # Records this version cannot read still show the session compares
+        # images.
+        _RECORD_FORMAT + 1,
+    ],
+)
+def test_coordinator_names_lost_worker_once_a_record_came(
+    record_format: int,
+) -> None:
+    """A record from any worker says the session compares images."""
+    coordinator = XdistCoordinator(ResultCollector())
+
+    _merge(
+        coordinator,
+        _make_worker_node("gw0"),
+        _make_worker_node(
+            "gw1",
+            workeroutput={_WORKEROUTPUT_KEY: _wrap({"t::a": RECORD}, record_format)},
+        ),
+    )
+
+    message = coordinator.describe_lost_workers()
+    assert message is not None
+    assert message.startswith("xdist worker gw0 died before handing over its results")
+
+
+@pytest.mark.parametrize("record_format", [_RECORD_FORMAT, _RECORD_FORMAT + 1])
+def test_coordinator_keeps_quiet_when_no_record_came(record_format: int) -> None:
+    """Without a single record, lost workers go unmentioned.
+
+    The suite compares no image — the plugin is merely installed — so a
+    worker that crashes there is none of this plugin's business. Every
+    worker hands over its records, though, even when it has none.
+    """
+    coordinator = XdistCoordinator(ResultCollector())
+
+    _merge(
+        coordinator,
+        _make_worker_node("gw0"),
+        _make_worker_node("gw1", workeroutput={"exitstatus": 0}),
+        _make_worker_node("gw2", workeroutput=_publish(ResultCollector())),
+        _make_worker_node(
+            "gw3", workeroutput={_WORKEROUTPUT_KEY: _wrap({}, record_format)}
+        ),
+    )
+
+    assert coordinator.describe_lost_workers() is None
+
+
+def test_record_format_pins_what_a_record_holds() -> None:
+    """Changing what a record holds must come with a new `_RECORD_FORMAT`.
+
+    A controller merges a worker's records only in its own format, so that
+    one on another version of the plugin sets them aside instead of reading
+    them wrong. When this fails, bump `_RECORD_FORMAT` and update the
+    expected values here.
+    """
+    assert (
+        _RECORD_FORMAT,
+        [(field.name, field.type) for field in fields(ResultRecord)],
+        [status.value for status in ImageMatchStatus],
+    ) == (
+        1,
+        [
+            ("test_name", "str"),
+            ("image_status", "str"),
+            ("rms", "float | None"),
+            ("tolerance", "float | None"),
+            ("result_image", "str | None"),
+            ("baseline_image", "str | None"),
+            ("diff_image", "str | None"),
+            ("error_message", "str | None"),
+            ("baseline_variant", "str | None"),
+        ],
+        ["match", "diff", "missing", "generated"],
     )

@@ -265,7 +265,7 @@ def _print_comparison_summary(
         deleted_variants: Snapshots whose variant baseline was removed as
             redundant, or ``None`` when none were.
         lost_workers: The sentence naming the xdist workers whose records
-            are missing from *records*, or ``None`` when none are.
+            are missing from *records*, or ``None`` to name none.
     """
     deleted = deleted_variants or []
     ok_images: list[str] = []
@@ -540,25 +540,28 @@ class Plugin:
     ) -> Generator[None, None, None]:
         """Write the configured reports, or hand a worker's records over.
 
-        A wrapper, and the innermost one (`trylast`): its code past the
-        `yield` runs after every plain implementation, whatever their
-        `tryfirst` or `trylast`, and before the code past the `yield` of every
-        other wrapper. Pluggy guarantees that order, unlike the order in which
-        the plugins were registered, which is all a plain implementation
-        could go by.
+        A `trylast` wrapper: its code past the `yield` runs after every plain
+        implementation, whatever their `tryfirst` or `trylast` — an order
+        pluggy guarantees, unlike the order in which the plugins were
+        registered, which is all a plain implementation could go by. It also
+        runs before the code past the `yield` of every other wrapper, pytest's
+        terminal reporter and xdist among them, but for a `trylast` one
+        registered after this plugin, such as one in a conftest loaded during
+        collection.
 
-        On the xdist controller, the collector already holds the records of
-        every worker xdist reported down: `_xdist.XdistCoordinator` merges
-        them as each worker goes down. Those of the workers an interrupted
-        run never reported down arrive only while xdist's own session
-        finish, a plain implementation, waits for the workers to exit; they
-        are merged here, ahead of the reports and of the terminal summary,
+        On the xdist controller, the records of every worker are merged here
+        (`_xdist.XdistCoordinator`): after xdist's own session finish, a
+        plain implementation, has waited for the workers to exit — the
+        records of a worker an interrupted run never reported down arrive
+        only then — and ahead of the reports and of the terminal summary,
         which pytest's terminal reporter writes past its wrapper's `yield`.
         On a worker, xdist's wrapper ships `config.workeroutput` past its own
         `yield`, so the records published here still go with it.
 
-        Skipped under ``--collect-only`` — no comparisons ran, and an empty
-        report would overwrite what the previous real run wrote.
+        A wrapped implementation that raises does not cancel any of this:
+        one plugin's failure must not cost the run the records of a worker,
+        or the reports. The exception then goes on as it came, and is the
+        one pytest reports, even should this work fail too.
 
         Args:
             session: The current pytest session.
@@ -571,30 +574,15 @@ class Plugin:
         Yields:
             Control to the wrapped implementations, which run first.
         """
-        result = yield
-        if session.config.option.collectonly:
-            return result
-        if self._is_xdist_worker:
-            _xdist.publish_worker_results(session.config, self.collector)
-            return result
-        if self.xdist_coordinator is not None:
-            self.xdist_coordinator.merge_pending_records()
-
-        # Only a clean variant-writing run prunes: a failed one may be failing
-        # *because* a canonical baseline went missing, and deleting the variant
-        # that reported it would destroy the copy the user is about to restore
-        # the canonical baseline from.
-        if self.config.write_variants and exitstatus == 0:
-            self._pruned_variants = _prune_orphaned_variants(
-                session, self.config.variant
-            )
-
-        if self.config.report:
-            self._write_reports()
-        elif self._should_auto_emit_failed_report(session):
-            self._write_failed_only_html_report()
-        else:
-            _remove_empty_subtree(self.diff_dir)
+        try:
+            result = yield
+        except BaseException:
+            # Raised now, an error of this plugin's would take the place of
+            # the one going on.
+            with contextlib.suppress(Exception):
+                self._finish_session(session, exitstatus)
+            raise
+        self._finish_session(session, exitstatus)
         return result
 
     def pytest_terminal_summary(
@@ -606,9 +594,11 @@ class Plugin:
         """Print an image counts summary at the end of the run.
 
         Runs only on the xdist controller (or in non-xdist mode), where it
-        also names the workers whose comparisons the counts miss. With
-        ``-v`` (or higher verbosity), each bucket is expanded to list the
-        pytest node ids that landed in it.
+        also names the workers whose comparisons the counts miss — when a
+        worker handed over a comparison at all, so that a suite comparing no
+        image hears nothing of a worker that crashed. With ``-v`` (or higher
+        verbosity), each bucket is expanded to list the pytest node ids that
+        landed in it.
 
         Args:
             terminalreporter: Pytest's terminal reporter.
@@ -630,6 +620,41 @@ class Plugin:
         )
         self._report_pruned_variants(terminalreporter)
         self._warn_about_stale_variants(terminalreporter)
+
+    def _finish_session(self, session: pytest.Session, exitstatus: int) -> None:
+        """Write the configured reports, or hand a worker's records over.
+
+        Skipped under ``--collect-only`` — no comparisons ran, and an empty
+        report would overwrite what the previous real run wrote.
+
+        Args:
+            session: The current pytest session.
+            exitstatus: Session exit code; a variant-writing run prunes
+                orphaned variants only when it is zero.
+        """
+        if session.config.option.collectonly:
+            return
+        if self._is_xdist_worker:
+            _xdist.publish_worker_results(session.config, self.collector)
+            return
+        if self.xdist_coordinator is not None:
+            self.xdist_coordinator.merge_pending_records()
+
+        # Only a clean variant-writing run prunes: a failed one may be failing
+        # *because* a canonical baseline went missing, and deleting the variant
+        # that reported it would destroy the copy the user is about to restore
+        # the canonical baseline from.
+        if self.config.write_variants and exitstatus == 0:
+            self._pruned_variants = _prune_orphaned_variants(
+                session, self.config.variant
+            )
+
+        if self.config.report:
+            self._write_reports()
+        elif self._should_auto_emit_failed_report(session):
+            self._write_failed_only_html_report()
+        else:
+            _remove_empty_subtree(self.diff_dir)
 
     def _report_pruned_variants(self, terminalreporter: Any) -> None:
         """List the orphaned variant baselines this run deleted.

@@ -22,13 +22,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   such files an earlier version left are deleted when a session starts.
   Workers on another filesystem (`--tx ssh=...`) now count in the summary
   and reports too; their images still stay on the worker hosts. A worker
-  whose results cannot be read — one running another version of the
-  plugin, say — is named in the terminal summary, and the other workers
-  still count.
+  running a version of the plugin that records results differently is set
+  aside and named in the terminal summary, and the other workers still
+  count.
 - The reports are now written, and an xdist worker hands its results over,
   after every plain `pytest_sessionfinish` hook, conftest ones included,
-  so that xdist has shut its workers down first whatever the hook order. A
-  hook that reads `figure-report/` must wrap `pytest_sessionfinish`
+  so that xdist has shut its workers down first whatever the hook order.
+  This happens even when one of those hooks fails. A hook that reads
+  `figure-report/` must wrap `pytest_sessionfinish`
   (`@pytest.hookimpl(wrapper=True)`) and read after its `yield`.
 
 ### Fixed
@@ -37,7 +38,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   crash, out of memory, a timeout — or that finishes without handing over
   its results is now named in the terminal summary, under the image
   counts, instead of having its comparisons vanish from the summary and
-  reports silently.
+  reports silently. The line appears once some worker has handed over a
+  comparison, so a suite without figure snapshots stays quiet.
 
 ## [0.3.0] - 2026-07-28
 

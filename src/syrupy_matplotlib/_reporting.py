@@ -263,10 +263,12 @@ class ResultCollector:
         read, so it's stripped before reconstruction.
 
         All or nothing: every record is rebuilt, and its status checked,
-        before any is stored, so data that does not load — written by another
-        version of the plugin, with a field or a status this one does not
-        know — raises (`TypeError`, `ValueError`) and leaves the collector as
-        it was.
+        before any is stored, so data that does not load — with a field or a
+        status this version does not know — raises (`TypeError`,
+        `ValueError`) and leaves the collector as it was. The records of a
+        worker running another version of the plugin do not get this far:
+        `_xdist` sets aside any tagged with another format than this
+        version's, whatever changed in them.
 
         Args:
             data: Dictionary produced by a worker's `to_serializable()`.

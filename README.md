@@ -498,8 +498,11 @@ merges them before generating reports — after Ctrl-C too, for the workers
 that finish as the run stops. A worker that dies first — a crash, out of
 memory, a timeout — takes its results with it; a line under the image counts
 names every such worker, along with any that finished without handing its
-results over or whose results could not be read, instead of the summary
-reporting a short count silently. Syrupy's own unused-snapshot
+results over or whose results could not be read (a worker host running a
+version of syrupy-matplotlib that records them differently, say), instead of
+the summary reporting a short count silently. The line waits for a worker to
+hand over at least one comparison, so a suite that compares no figure hears
+nothing of a worker that crashed. Syrupy's own unused-snapshot
 detection is limited under xdist with `--snapshot-update`, and the
 stale-variant warning stays in the workers — regenerate baselines without
 xdist when possible.
