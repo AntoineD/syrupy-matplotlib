@@ -251,6 +251,7 @@ def _print_comparison_summary(
     *,
     verbose: bool,
     deleted_variants: list[str] | None = None,
+    lost_workers: str | None = None,
 ) -> None:
     """Write the image counts block to the pytest terminal.
 
@@ -263,6 +264,8 @@ def _print_comparison_summary(
         verbose: When ``True``, list the node ids under each bucket.
         deleted_variants: Snapshots whose variant baseline was removed as
             redundant, or ``None`` when none were.
+        lost_workers: The sentence naming the xdist workers whose records
+            are missing from *records*, or ``None`` when none are.
     """
     deleted = deleted_variants or []
     ok_images: list[str] = []
@@ -280,7 +283,9 @@ def _print_comparison_summary(
             case _:
                 failed_images.append(r.test_name)
 
-    if not (ok_images or created_images or failed_images or deleted):
+    # Lost workers alone still print the counts: they are what the sentence
+    # says is short.
+    if not (ok_images or created_images or failed_images or deleted or lost_workers):
         return
 
     terminalreporter.write_sep("=", "snapshot-matplotlib")
@@ -300,6 +305,13 @@ def _print_comparison_summary(
         _write_bucket(terminalreporter, "Created images", created_images)
         _write_bucket(terminalreporter, "Failed images", failed_images)
         _write_bucket(terminalreporter, "Deleted variant images", deleted)
+
+    if lost_workers:
+        # A line of the summary rather than a warning: raised from session
+        # finish, a warning turned into an error by `-W error` or
+        # `filterwarnings = error` ended the run in a traceback, without the
+        # rest of the summary.
+        terminalreporter.write_line(lost_workers)
 
 
 def _format_category_line(
@@ -520,18 +532,30 @@ class Plugin:
             return
         _clear_previous_artifacts(self.diff_dir)
 
+    @pytest.hookimpl(wrapper=True, trylast=True)
     def pytest_sessionfinish(
         self,
         session: pytest.Session,
         exitstatus: int,
-    ) -> None:
+    ) -> Generator[None, None, None]:
         """Write the configured reports, or hand a worker's records over.
 
-        On the xdist controller the collector already holds the records of
+        A wrapper, and the innermost one (`trylast`): its code past the
+        `yield` runs after every plain implementation, whatever their
+        `tryfirst` or `trylast`, and before the code past the `yield` of every
+        other wrapper. Pluggy guarantees that order, unlike the order in which
+        the plugins were registered, which is all a plain implementation
+        could go by.
+
+        On the xdist controller, the collector already holds the records of
         every worker xdist reported down: `_xdist.XdistCoordinator` merges
         them as each worker goes down. Those of the workers an interrupted
-        run never reported down are merged here, before any report is
-        written.
+        run never reported down arrive only while xdist's own session
+        finish, a plain implementation, waits for the workers to exit; they
+        are merged here, ahead of the reports and of the terminal summary,
+        which pytest's terminal reporter writes past its wrapper's `yield`.
+        On a worker, xdist's wrapper ships `config.workeroutput` past its own
+        `yield`, so the records published here still go with it.
 
         Skipped under ``--collect-only`` — no comparisons ran, and an empty
         report would overwrite what the previous real run wrote.
@@ -540,17 +564,20 @@ class Plugin:
             session: The current pytest session.
             exitstatus: Session exit code; a variant-writing run prunes
                 orphaned variants only when it is zero.
+
+        Returns:
+            The result of the wrapped `pytest_sessionfinish` implementations.
+
+        Yields:
+            Control to the wrapped implementations, which run first.
         """
+        result = yield
         if session.config.option.collectonly:
-            return
+            return result
         if self._is_xdist_worker:
             _xdist.publish_worker_results(session.config, self.collector)
-            return
+            return result
         if self.xdist_coordinator is not None:
-            # xdist's own session finish, which waits for every worker to
-            # exit, has run by now: xdist registers it from a trylast
-            # `pytest_configure`, after this plugin, and pluggy calls the
-            # plain implementations of a hook latest registered first.
             self.xdist_coordinator.merge_pending_records()
 
         # Only a clean variant-writing run prunes: a failed one may be failing
@@ -568,6 +595,7 @@ class Plugin:
             self._write_failed_only_html_report()
         else:
             _remove_empty_subtree(self.diff_dir)
+        return result
 
     def pytest_terminal_summary(
         self,
@@ -577,7 +605,8 @@ class Plugin:
     ) -> None:
         """Print an image counts summary at the end of the run.
 
-        Runs only on the xdist controller (or in non-xdist mode). With
+        Runs only on the xdist controller (or in non-xdist mode), where it
+        also names the workers whose comparisons the counts miss. With
         ``-v`` (or higher verbosity), each bucket is expanded to list the
         pytest node ids that landed in it.
 
@@ -593,6 +622,11 @@ class Plugin:
             self.collector.records,
             verbose=int(config.option.verbose) >= 1,
             deleted_variants=self.collector.deleted_variants,
+            lost_workers=(
+                None
+                if self.xdist_coordinator is None
+                else self.xdist_coordinator.describe_lost_workers()
+            ),
         )
         self._report_pruned_variants(terminalreporter)
         self._warn_about_stale_variants(terminalreporter)

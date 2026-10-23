@@ -262,9 +262,11 @@ class ResultCollector:
         The `passed` key in each dict is recomputed from `image_status` on
         read, so it's stripped before reconstruction.
 
-        All or nothing: every record is rebuilt before any is stored, so
-        data that does not load — written by another version of the plugin
-        — raises and leaves the collector as it was.
+        All or nothing: every record is rebuilt, and its status checked,
+        before any is stored, so data that does not load — written by another
+        version of the plugin, with a field or a status this one does not
+        know — raises (`TypeError`, `ValueError`) and leaves the collector as
+        it was.
 
         Args:
             data: Dictionary produced by a worker's `to_serializable()`.
@@ -273,4 +275,8 @@ class ResultCollector:
             name: ResultRecord(**{k: v for k, v in rec_dict.items() if k != "passed"})
             for name, rec_dict in data.items()
         }
+        for record in records.values():
+            # Checked now: `passed` reads it only while the reports are
+            # written, too late to set the worker's records aside.
+            ImageMatchStatus(record.image_status)
         self._records.update(records)

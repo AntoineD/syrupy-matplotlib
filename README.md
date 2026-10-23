@@ -496,9 +496,10 @@ Works with `pytest-xdist` (`-n auto`). Each worker hands its comparison
 results to the controller through xdist when it finishes, and the controller
 merges them before generating reports — after Ctrl-C too, for the workers
 that finish as the run stops. A worker that dies first — a crash, out of
-memory, a timeout — takes its results with it; one warning names every such
-worker, along with any whose results could not be read, instead of the
-summary reporting a short count silently. Syrupy's own unused-snapshot
+memory, a timeout — takes its results with it; a line under the image counts
+names every such worker, along with any that finished without handing its
+results over or whose results could not be read, instead of the summary
+reporting a short count silently. Syrupy's own unused-snapshot
 detection is limited under xdist with `--snapshot-update`, and the
 stale-variant warning stays in the workers — regenerate baselines without
 xdist when possible.

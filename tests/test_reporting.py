@@ -110,19 +110,31 @@ def test_collector_serialization_roundtrip() -> None:
     assert collector2.records[0].passed is True
 
 
-def test_merge_serialized_is_all_or_nothing() -> None:
+@pytest.mark.parametrize(
+    ("change", "error", "match"),
+    [
+        # A field this version does not know.
+        ({"renamed_field": None}, TypeError, "renamed_field"),
+        # A status this version does not know: rejected now, rather than
+        # when the reports read `passed`, too late to set the records aside.
+        ({"image_status": "variant-generated"}, ValueError, "variant-generated"),
+    ],
+)
+def test_merge_serialized_is_all_or_nothing(
+    change: dict[str, object], error: type[Exception], match: str
+) -> None:
     """A record that does not load keeps the others out of the collector too.
 
-    Merging half a worker's records would make the warning that its results
-    are missing wrong about the half that is there.
+    Merging half a worker's records would make the summary line saying its
+    results are missing wrong about the half that is there.
     """
     worker = ResultCollector()
     worker.record(ResultRecord.from_image_result("t::a", _passed_result()))
     serialized = worker.to_serializable()
-    serialized["t::b"] = {**serialized["t::a"], "renamed_field": None}
+    serialized["t::b"] = {**serialized["t::a"], **change}
     collector = ResultCollector()
 
-    with pytest.raises(TypeError, match="renamed_field"):
+    with pytest.raises(error, match=match):
         collector.merge_serialized(serialized)
 
     assert collector.records == []
