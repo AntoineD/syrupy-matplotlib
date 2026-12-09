@@ -20,6 +20,7 @@ from typing import Any
 from matplotlib.figure import Figure
 from syrupy.assertion import SnapshotAssertion
 
+from ._comparison import build_artifact_paths
 from ._comparison import run_comparison
 from ._extension import MplFigureExtension
 from ._extension import _coerce_bytes
@@ -29,6 +30,9 @@ from ._types import ImageMatchStatus
 from ._types import ImageResult
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
+    from syrupy.assertion import AssertionResult
     from syrupy.extensions.base import AbstractSyrupyExtension
     from syrupy.location import PyTestLocation
     from syrupy.session import SnapshotSession
@@ -50,10 +54,18 @@ class _AssertedFigures(weakref.WeakSet[Figure]):
     has_compared: bool
     """`True` once a figure was added, whether or not it is still alive."""
 
+    executions: int
+    """Number of assertions made through the fixture and the assertions
+    derived from it, all together. Syrupy names an unnamed snapshot after the
+    number of assertions its own assertion object made, so each object counts
+    from this shared number instead: two of them counting apart would hand
+    the same baseline name to two figures of one test."""
+
     def __init__(self) -> None:
         """Start empty, with no comparison seen."""
         super().__init__()
         self.has_compared = False
+        self.executions = 0
 
     def add(self, item: Figure) -> None:
         """Add a figure and remember that a comparison ran.
@@ -83,8 +95,9 @@ class MplSnapshotAssertion(SnapshotAssertion):
     figures the test opened."""
 
     _mpl_asserted_figs: _AssertedFigures
-    """Figures already compared, which the auto path skips. Shared with the
-    assertions derived from this one by `with_defaults` / `use_extension`."""
+    """Figures already compared, which the auto path skips, and the number
+    of assertions made. Shared with the assertions derived from this one by
+    `with_defaults` / `use_extension`."""
 
     def __init__(
         self,
@@ -161,7 +174,12 @@ class MplSnapshotAssertion(SnapshotAssertion):
             def snapshot_matplotlib(snapshot_matplotlib):
                 return snapshot_matplotlib.use_extension(MyFigureExtension)
 
-        Like syrupy's, it does not preserve the assertion index.
+        Unlike syrupy's, it continues the assertion index: this assertion
+        and the ones derived from it number their snapshots together, in the
+        order the assertions run, so no two figures of a test share a
+        baseline name. Syrupy restarts the index at 0, which is harmless
+        between two extensions that write different files, while every
+        assertion here writes `<test name>.png`.
 
         Args:
             exclude: Syrupy property filter.
@@ -235,14 +253,28 @@ class MplSnapshotAssertion(SnapshotAssertion):
                 supported way to toggle the behavior per test.
             name: Explicit snapshot name (disables auto-indexing).
             matcher: Syrupy property matcher.
-            diff: Syrupy diff-index argument.
+            diff: Not supported, must be `None`. Syrupy's parameter, kept in
+                the signature to refuse it by name: it replaces the serialized
+                data with a text diff against another snapshot, which is not
+                an image to compare.
             exclude: Syrupy property filter.
             include: Syrupy property filter.
             extension_class: Alternative extension class for this assertion.
 
         Returns:
             `self` (same instance, with temporary overrides applied).
+
+        Raises:
+            TypeError: If `diff` is not `None`.
         """
+        if diff is not None:
+            msg = (
+                f"snapshot_matplotlib() got diff={diff!r}, but image snapshots do "
+                "not support `diff`: a figure is compared pixel by pixel against "
+                "its own baseline, not as a text diff against another snapshot. "
+                "Expected `diff` to be left out."
+            )
+            raise TypeError(msg)
         if any(v is not None for v in (tolerance, savefig_kwargs, remove_text)):
             old_cfg = self._mpl_params
             self._mpl_params = old_cfg.merge(
@@ -258,7 +290,6 @@ class MplSnapshotAssertion(SnapshotAssertion):
         return super().__call__(  # ty: ignore[invalid-explicit-return]
             name=name,
             matcher=matcher,
-            diff=diff,
             exclude=exclude,
             include=include,
             extension_class=extension_class,
@@ -319,6 +350,11 @@ class MplSnapshotAssertion(SnapshotAssertion):
         consistent, writing the rendered figure to `figure-report/` so the
         report has something to show.
 
+        Syrupy's `_assert` also returns `False` for any exception raised
+        while serializing or comparing, which leaves no record either — or
+        the `GENERATED` one `serialize()` wrote before a later step raised.
+        A failing record takes its place, see `_build_error_result`.
+
         Args:
             data: The left-hand operand of `==` (a `Figure` for the default
                 extension).
@@ -326,6 +362,10 @@ class MplSnapshotAssertion(SnapshotAssertion):
         Returns:
             `True` on PASS (or update-mode write), `False` otherwise.
         """
+        # Syrupy reads the index of the snapshot off `_executions`: continue
+        # the count shared with the assertions derived from this one, or from
+        # which it derives, rather than this object's own.
+        self._executions = self._mpl_asserted_figs.executions
         ext = self.extension
         stem = ext.get_snapshot_name(test_location=self.test_location, index=self.index)
         if isinstance(ext, MplFigureExtension):  # pragma: no branch
@@ -339,36 +379,108 @@ class MplSnapshotAssertion(SnapshotAssertion):
         if isinstance(data, Figure):
             self._mpl_asserted_figs.add(data)
 
-        success = super()._assert(data)
+        try:
+            success = super()._assert(data)
+        finally:
+            self._mpl_asserted_figs.executions = self._executions
 
-        if success or self.update_snapshots or not isinstance(ext, MplFigureExtension):
+        if success or not isinstance(ext, MplFigureExtension):
             return success
-        # A missing baseline is a creation under `--snapshot-update-new-only`:
-        # one that failed (the figure could not be serialized) is no more a
-        # `MISSING` comparison than it is under `--snapshot-update`.
-        if self._is_creating_new_only():
-            return success
-        # `_execution_results`, `_executions` and `recalled_data` are syrupy
-        # private API. The `syrupy>=5.1,<6.2` pin in pyproject.toml is therefore
-        # load-bearing for this missing-baseline detection; any syrupy minor
-        # bump must re-validate it. `test_missing_baseline_fails` guards the path.
+        # `_execution_results`, `_executions`, `exception` and `recalled_data`
+        # are syrupy private API. The `syrupy>=5.1,<6.2` pin in pyproject.toml
+        # is therefore load-bearing for the detection of a raised exception
+        # and of a missing baseline; any syrupy minor bump must re-validate
+        # it. `test_missing_baseline_fails` and
+        # `test_raising_comparison_recorded_as_failed` guard the path.
         latest = self._execution_results.get(self._executions - 1)
-        if latest is None or latest.recalled_data is not None:
-            return success
-        # Syrupy bypassed `matches()` due to missing baseline. Record it.
         collector = ext._mpl_collector
-        if collector is None:  # pragma: no cover
+        if latest is None or collector is None:  # pragma: no cover
             return success
-        missing = self._build_missing_result(ext, collector, latest.asserted_data, stem)
-        ext._mpl_last_failure_message = missing.error_message
+        if latest.exception is not None:
+            # In every mode, the update ones included: the test fails, and
+            # this record replaces the `GENERATED` one of the same snapshot.
+            failed = self._build_error_result(ext, collector, latest, stem)
+        elif (
+            self.update_snapshots
+            or self._is_creating_new_only()
+            or latest.recalled_data is not None
+        ):
+            # A mismatch, which `matches()` recorded.
+            return success
+        else:
+            # Syrupy bypassed `matches()` due to missing baseline. Record it.
+            failed = self._build_missing_result(
+                ext, collector, latest.asserted_data, stem
+            )
+            ext._mpl_last_failure_message = failed.error_message
         collector.record(
             ResultRecord.from_image_result(
                 test_name=f"{self.test_location.nodeid}::{stem}",
-                result=missing,
+                result=failed,
                 results_root=collector.results_root,
+                # Blank for a missing baseline, as the reports expect.
+                baseline_variant=(
+                    ext._mpl_baseline_variant
+                    if failed.status is ImageMatchStatus.DIFF
+                    else None
+                ),
             )
         )
         return success
+
+    def _build_error_result(
+        self,
+        ext: MplFigureExtension,
+        collector: ResultCollector,
+        latest: AssertionResult,
+        stem: str,
+    ) -> ImageResult:
+        """Build the failing result of an assertion that raised.
+
+        The result is `MISSING` when no baseline answers for the snapshot —
+        none on disk, or a variant with no canonical baseline behind it —
+        and `DIFF` otherwise, as for the baseline whose size differs: the
+        figure was not shown to match its baseline. The message is the
+        exception, which is what tells the two apart from a pixel mismatch.
+
+        The images `run_comparison` wrote before raising are linked from the
+        result, so the report shows what was rendered.
+
+        Args:
+            ext: The stamped extension instance.
+            collector: Collector holding the artifact root.
+            latest: Syrupy's record of the assertion, carrying the exception.
+            stem: Filename stem of the current snapshot.
+
+        Returns:
+            A `MISSING` or `DIFF` `ImageResult` whose message names the
+            exception.
+        """
+        exception = latest.exception
+        no_baseline = latest.recalled_data is None or ext._mpl_canonical_missing
+        actual_path: Path | None = None
+        baseline_path: Path | None = None
+        # Only when serialization succeeded: before that, nothing was written
+        # for this assertion, and a file of that name is an earlier one's.
+        if latest.asserted_data is not None and collector.results_root is not None:
+            written = build_artifact_paths(
+                collector.results_root / ext._artifact_subdir(),
+                stem,
+                ext.file_extension,
+            )
+            actual_path, baseline_path = (
+                path if path.exists() else None for path in written
+            )
+        return ImageResult(
+            status=ImageMatchStatus.MISSING if no_baseline else ImageMatchStatus.DIFF,
+            tolerance=ext._stamped_state()[0].tolerance,
+            actual_path=actual_path,
+            baseline_path=baseline_path,
+            error_message=(
+                "The comparison raised an exception: "
+                f"{type(exception).__name__}: {exception}"
+            ),
+        )
 
     def _build_missing_result(
         self,

@@ -345,13 +345,16 @@ def test_report_dir_ini_relocates_artifacts(pytester: pytest.Pytester) -> None:
 
 @pytest.mark.parametrize(
     "flag",
-    ["--fixtures", "--fixtures-per-test", "--setup-plan"],
-    ids=["fixtures", "fixtures-per-test", "setup-plan"],
+    ["--fixtures", "--fixtures-per-test", "--setup-plan", "--cache-show"],
+    ids=["fixtures", "fixtures-per-test", "setup-plan", "cache-show"],
 )
 def test_inspecting_the_suite_preserves_the_previous_failure_report(
     pytester: pytest.Pytester, flag: str
 ) -> None:
-    """Listing fixtures or planning setup runs no test, like `--collect-only`."""
+    """Listing fixtures or the cache, or planning setup, runs no test.
+
+    Like `--collect-only`.
+    """
     pytester.makepyfile(test_plots=REPORT_TEST)
     pytester.runpytest("--snapshot-update")
     pytester.makepyfile(test_plots=CHANGED_TEST)
@@ -392,6 +395,50 @@ def test_missing_baseline_record_keeps_the_per_call_tolerance(
     (record,) = results["results"].values()
     assert record["image_status"] == "missing"
     assert record["tolerance"] == 7.5
+
+
+def test_raising_comparison_recorded_as_failed(pytester: pytest.Pytester) -> None:
+    """A comparison that raises is a failed image, with its images, in the report.
+
+    A baseline that is not an image — a Git LFS pointer file — makes
+    `compare_images` raise instead of returning a mismatch. Syrupy turns the
+    exception into a failed assertion, and nothing recorded it: the summary
+    counted no failure, no report was written, and the images stayed behind
+    with nothing pointing at them.
+    """
+    pytester.makepyfile(test_plots=REPORT_TEST)
+    pytester.runpytest("--snapshot-update")
+    baseline = pytester.path / "__snapshots__" / "test_plots" / "test_two.png"
+    baseline.write_bytes(b"version https://git-lfs.github.com/spec/v1\n")
+
+    result = pytester.runpytest("--snapshot-matplotlib-report=json")
+
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["Images: 1 OK, 1 failed"])
+    results = json.loads(
+        (pytester.path / "figure-report" / "results.json").read_text(encoding="utf-8")
+    )
+    record = results["results"]["test_plots.py::test_two::test_two"]
+    assert record["image_status"] == "diff"
+    assert record["passed"] is False
+    assert "The comparison raised an exception: " in record["error_message"]
+    assert record["result_image"] == "test_plots/test_two.png"
+    assert record["baseline_image"] == "test_plots/test_two-expected.png"
+
+
+def test_raising_comparison_writes_the_failure_report(
+    pytester: pytest.Pytester,
+) -> None:
+    """Without a report option, a comparison that raises gets the failure report."""
+    pytester.makepyfile(test_plots=REPORT_TEST)
+    pytester.runpytest("--snapshot-update")
+    baseline = pytester.path / "__snapshots__" / "test_plots" / "test_two.png"
+    baseline.write_bytes(b"version https://git-lfs.github.com/spec/v1\n")
+
+    pytester.runpytest().assert_outcomes(passed=1, failed=1)
+
+    report = pytester.path / "figure-report" / "report.html"
+    assert "test_two" in report.read_text(encoding="utf-8")
 
 
 def test_report_dir_holding_the_tests_keeps_the_baselines(

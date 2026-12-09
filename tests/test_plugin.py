@@ -522,6 +522,25 @@ def test_auto_missing_baseline_recorded_in_summary(pytester: pytest.Pytester) ->
     result.stdout.fnmatch_lines(["Images: 0 OK, 1 failed"])
 
 
+def test_serialization_error_recorded_in_summary(pytester: pytest.Pytester) -> None:
+    """A figure that cannot be serialized counts as a failed image.
+
+    Syrupy turns the exception into a failed assertion without calling
+    `matches()`, and with a baseline on disk nothing else recorded it: the
+    summary said `1 OK, 0 failed` next to a failed test.
+    """
+    pytester.makepyfile(test_plots=SIMPLE_TEST)
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
+    pytester.makeini(
+        '[pytest]\nsnapshot_matplotlib_savefig_kwargs = {"format": "pdf"}\n'
+    )
+
+    result = pytester.runpytest()
+
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["Images: 0 OK, 1 failed"])
+
+
 def test_auto_closes_figures(pytester: pytest.Pytester) -> None:
     """Fixture closes figures it auto-discovered."""
     pytester.makepyfile(
@@ -818,6 +837,47 @@ def test_use_extension_wrapper_fixture(pytester: pytest.Pytester) -> None:
     assert "compared no figure" not in result.stdout.str()
     serialized = (pytester.path / "serialized.txt").read_text().split()
     assert serialized == ["test_explicit", "test_auto"]
+
+
+def test_derived_assertion_continues_the_snapshot_index(
+    pytester: pytest.Pytester,
+) -> None:
+    """A figure asserted after `use_extension()` gets a baseline of its own.
+
+    Syrupy restarts the index of a derived assertion at 0, which names the
+    next figure after the test alone — the name the first figure already
+    took, so one baseline file held the second figure for both.
+    """
+    pytester.makepyfile(
+        test_plots=textwrap.dedent("""\
+            import matplotlib.pyplot as plt
+            from syrupy_matplotlib import MplFigureExtension
+
+            def test_derive(snapshot_matplotlib):
+                fig1, ax = plt.subplots(); ax.plot([1, 2, 3])
+                assert fig1 == snapshot_matplotlib
+                derived = snapshot_matplotlib.use_extension(MplFigureExtension)
+                fig2, ax = plt.subplots(); ax.plot([3, 2, 1])
+                assert fig2 == derived
+                fig3, ax = plt.subplots(); ax.plot([1, 1, 1])
+                assert fig3 == snapshot_matplotlib
+                fig4, ax = plt.subplots(); ax.plot([2, 2, 2])  # left to auto
+        """)
+    )
+
+    result = pytester.runpytest("--snapshot-update")
+
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["Images: 4 created"])
+    snap_dir = pytester.path / "__snapshots__" / "test_plots"
+    assert sorted(p.name for p in snap_dir.glob("*.png")) == [
+        "test_derive.1.png",
+        "test_derive.2.png",
+        "test_derive.3.png",
+        "test_derive.png",
+    ]
+    assert len({p.read_bytes() for p in snap_dir.glob("*.png")}) == 4
+    pytester.runpytest().assert_outcomes(passed=1)
 
 
 # ── Garbage-collected figures ───────────────────────────────────────────────

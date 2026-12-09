@@ -390,6 +390,7 @@ def test_variant_without_canonical_fails_a_comparison_run(
     result.stdout.fnmatch_lines([
         f"*canonical baseline missing for 'test_fig'.*shadows it at *{TAG}*"
     ])
+    result.stdout.fnmatch_lines(["Images: 0 OK, 1 failed"])
 
 
 def test_tolerance_respected_on_canonical_fallback(
@@ -700,6 +701,27 @@ def test_missing_canonical_with_existing_variant_refuses(
     result.stdout.fnmatch_lines(["*canonical baseline missing*"])
     result.stdout.no_fnmatch_line("*created*")
     assert variant_path(pytester).read_bytes() == variant_bytes
+
+
+def test_pin_against_an_unreadable_canonical_counts_as_failed(
+    pytester: pytest.Pytester,
+) -> None:
+    """A pin run whose comparison raises reports a failure, not a creation.
+
+    The write is counted as created before the canonical comparison runs; a
+    canonical baseline that is not an image makes that comparison raise, and
+    the count must not survive it.
+    """
+    pytester.makepyfile(test_plots=PLOT_A)
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
+    canonical_path(pytester).write_bytes(b"version https://git-lfs.github.com/\n")
+
+    result = pytester.runpytest("--snapshot-update", PIN)
+
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["Images: 0 OK, 1 failed"])
+    result.stdout.no_fnmatch_line("*created*")
+    assert not variant_path(pytester).exists()
 
 
 def test_sub_tolerance_difference_writes_no_variant(

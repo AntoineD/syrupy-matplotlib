@@ -499,9 +499,9 @@ class Plugin:
         Controller-only: a worker shares the directory with its siblings and
         would delete artifacts they are still writing. Skipped for a session
         that runs no test (``--collect-only``, ``--fixtures``,
-        ``--fixtures-per-test``, ``--setup-plan``), which runs no comparison
-        and writes nothing — a quick look at the suite must not destroy the
-        failure report the user may be reading.
+        ``--fixtures-per-test``, ``--setup-plan``, ``--cache-show``), which
+        runs no comparison and writes nothing — a quick look at the suite
+        must not destroy the failure report the user may be reading.
 
         Args:
             session: The current pytest session.
@@ -524,11 +524,11 @@ class Plugin:
         down, before the session finishes.
 
         Skipped for a session that runs no test (``--collect-only``,
-        ``--fixtures``, ``--fixtures-per-test``, ``--setup-plan``) — no
-        comparisons ran, and an empty report would overwrite what the
-        previous real run wrote. A worker still hands its records over then,
-        empty as they are: the controller takes a worker that published
-        nothing for one that died.
+        ``--fixtures``, ``--fixtures-per-test``, ``--setup-plan``,
+        ``--cache-show``) — no comparisons ran, and an empty report would
+        overwrite what the previous real run wrote. A worker still hands its
+        records over then, empty as they are: the controller takes a worker
+        that published nothing for one that died.
 
         Args:
             session: The current pytest session.
@@ -690,7 +690,7 @@ def _runs_no_test(config: pytest.Config) -> bool:
 
     Returns:
         `True` under ``--collect-only``, ``--fixtures``,
-        ``--fixtures-per-test`` and ``--setup-plan``.
+        ``--fixtures-per-test``, ``--setup-plan`` and ``--cache-show``.
     """
     return any(
         config.getoption(dest, default=False)
@@ -699,6 +699,8 @@ def _runs_no_test(config: pytest.Config) -> bool:
             "showfixtures",
             "show_fixtures_per_test",
             "setupplan",
+            # A list of globs, `[None]` for a bare `--cache-show`.
+            "cacheshow",
         )
     )
 
@@ -745,10 +747,13 @@ def _clear_previous_artifacts(diff_dir: Path, snapshot_dirname: str) -> None:
     A CI job archiving the directory out of a cached workspace then
     publishes a report contradicting the run it came from.
 
-    Only files this plugin writes are removed: the reports by name, the
-    comparison artifacts by extension. A report is a final output that its
-    own session rewrites at session end, so a concurrent run loses nothing
-    here that it will not rewrite.
+    The plugin owns the directory, and what it removes is not limited to
+    what it wrote: the reports go by name, and every `*.png` below the
+    directory goes by extension, whoever put it there — which is how the
+    comparison images of any earlier run are caught, and why the README
+    tells users to keep nothing of their own in it. A report is a final
+    output that its own session rewrites at session end, so a concurrent
+    run loses nothing here that it will not rewrite.
 
     The directories that hold baselines are left alone, see
     `_walk_owned_dirs`.

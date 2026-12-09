@@ -15,6 +15,22 @@ from ._types import ImageMatchStatus
 from ._types import ImageResult
 
 
+def build_artifact_paths(
+    diff_dir: Path, stem: str, ext: str = "png"
+) -> tuple[Path, Path]:
+    """Return where `run_comparison` writes the images it compares.
+
+    Args:
+        diff_dir: Directory the artifacts of the snapshot are written to.
+        stem: Filename stem of the snapshot.
+        ext: Image format extension without a leading dot.
+
+    Returns:
+        The path of the rendered image, then the path of the baseline copy.
+    """
+    return diff_dir / f"{stem}.{ext}", diff_dir / f"{stem}-expected.{ext}"
+
+
 def run_comparison(
     test_bytes: bytes,
     baseline_bytes: bytes | None,
@@ -50,7 +66,7 @@ def run_comparison(
         for the HTML report.
     """
     diff_dir.mkdir(parents=True, exist_ok=True)
-    actual_path = diff_dir / f"{stem}.{ext}"
+    actual_path, baseline_path = build_artifact_paths(diff_dir, stem, ext)
     actual_path.write_bytes(test_bytes)
 
     if baseline_bytes is None:
@@ -61,7 +77,6 @@ def run_comparison(
             error_message="Baseline image not found on disk.",
         )
 
-    baseline_path = diff_dir / f"{stem}-expected.{ext}"
     baseline_path.write_bytes(baseline_bytes)
 
     if test_bytes == baseline_bytes:

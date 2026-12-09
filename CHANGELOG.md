@@ -32,7 +32,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `snapshot_matplotlib.use_extension(...)` and `.with_defaults(...)` no
   longer raise `TypeError`. The fixture they return keeps the matplotlib
   parameters and the `auto` setting, and auto-asserts and auto-closes the
-  figures of the test, so a wrapper fixture can return it.
+  figures of the test, so a wrapper fixture can return it. It numbers its
+  snapshots after those the test already asserted, so each figure of a test
+  keeps a baseline of its own.
 - Syrupy's `--snapshot-update-new-only` now creates the missing figure
   baselines, counted as created in the summary, instead of failing the
   tests. An existing baseline that differs still fails.
@@ -47,6 +49,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   warning.
 - The report entry of a missing baseline shows the tolerance of
   `snapshot_matplotlib(tolerance=...)` instead of the default one.
+- A comparison that raises instead of returning a mismatch — a baseline
+  that is not an image, such as a Git LFS pointer file, or a rejected
+  `savefig_kwargs` key — is now counted as failed in the summary and listed
+  in the reports with its error and images, instead of being left out. Under
+  `--snapshot-update`, such a snapshot is no longer counted as created.
+- `snapshot_matplotlib(diff=...)` now raises a `TypeError` saying that image
+  snapshots do not support `diff`, instead of failing the test without
+  writing a baseline, then with an unrelated `TypeError` on the next run.
+- `pytest --cache-show` no longer deletes the previous run's report and
+  images.
 
 ## [0.3.0] - 2026-07-28
 

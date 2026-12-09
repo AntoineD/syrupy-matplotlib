@@ -53,17 +53,24 @@ def _make_assertion(pytester: pytest.Pytester) -> MplSnapshotAssertion:
     "kwargs",
     [
         {"matcher": lambda **_: None},
-        {"diff": 0},
         {"exclude": lambda **_: False},
         {"include": lambda **_: True},
         {"extension_class": MplFigureExtension},
     ],
-    ids=["matcher", "diff", "exclude", "include", "extension_class"],
+    ids=["matcher", "exclude", "include", "extension_class"],
 )
 def test_call_forwards_syrupy_kwargs(pytester: pytest.Pytester, kwargs: dict) -> None:
     """Each syrupy-native kwarg passes straight through to the parent."""
     snap = _make_assertion(pytester)
     assert snap(**kwargs) is snap
+
+
+def test_call_rejects_diff(pytester: pytest.Pytester) -> None:
+    """Syrupy's `diff` turns the image into a text diff, which cannot compare."""
+    snap = _make_assertion(pytester)
+
+    with pytest.raises(TypeError, match="image snapshots do not support `diff`"):
+        snap(diff=0)
 
 
 def test_call_stores_mpl_overrides(pytester: pytest.Pytester) -> None:
