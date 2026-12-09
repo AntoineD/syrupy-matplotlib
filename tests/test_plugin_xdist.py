@@ -199,28 +199,18 @@ def test_xdist_names_dead_worker_in_summary(pytester: pytest.Pytester) -> None:
     """A worker that dies mid-run is named in the summary, not silently dropped.
 
     Its records die with it, so the image counts and the reports miss its
-    comparisons; the summary names the worker they came from. Under
-    `-W error`, as a line rather than a warning: raised from session finish,
-    the warning became an error that replaced the rest of the summary with
-    a traceback. gw1 is the one to die: syrupy, which hears only from gw0
-    which tests were collected, would warn, and so fail under `-W error`,
-    were it gw0.
+    comparisons; the summary names the worker they came from. As a line
+    rather than a warning: raised from session finish, the warning became,
+    where warnings are errors, an error that replaced the rest of the
+    summary with a traceback.
     """
     pytester.makepyfile(test_plots=TWO_WORKERS_TEST.format(crash_on_gw1=True))
     pytester.runpytest("-p", "no:xdist", "--snapshot-update").assert_outcomes(passed=2)
+    # Only the plugin's own warnings are errors: those of its dependencies,
+    # which come and go with their versions, are not this test's business.
+    pytester.makeini("[pytest]\nfilterwarnings =\n    error:::syrupy_matplotlib\n")
 
-    # The min-deps job's matplotlib calls pyparsing names the newest pyparsing
-    # deprecates; its `PyparsingDeprecationWarning` is also a `UserWarning`, so
-    # only the `DeprecationWarning` side can be let through.
-    result = pytester.runpytest(
-        "-W",
-        "error",
-        "-W",
-        "ignore::DeprecationWarning",
-        "-n",
-        "2",
-        "--max-worker-restart=0",
-    )
+    result = pytester.runpytest("-n", "2", "--max-worker-restart=0")
 
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     result.assert_outcomes(passed=1, failed=1)
