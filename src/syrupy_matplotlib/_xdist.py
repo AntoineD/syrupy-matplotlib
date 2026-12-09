@@ -98,5 +98,5 @@ def publish_worker_results(config: pytest.Config, collector: ResultCollector) ->
         config: The worker's pytest `Config`.
         collector: The worker's collector.
     """
-    workeroutput: dict[str, Any] = config.workeroutput  # ty: ignore[unresolved-attribute]
+    workeroutput: dict[str, Any] = config.workeroutput  # ty: ignore[missing-attribute]
     workeroutput[_WORKEROUTPUT_KEY] = json.dumps(collector.to_serializable())

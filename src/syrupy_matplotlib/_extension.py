@@ -649,7 +649,7 @@ class MplFigureExtension(SingleFileSnapshotExtension):
             raise RuntimeError(msg)
         return self._mpl_collector.results_root / self._artifact_subdir()
 
-    def diff_lines(  # ty: ignore[invalid-method-override]
+    def diff_lines(  # ty: ignore[incompatible-method-override]
         self,
         serialized_data: Any,
         snapshot_data: Any,

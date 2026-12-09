@@ -78,7 +78,7 @@ def test_invalid_report_type_reports_cleanly(pytester: pytest.Pytester) -> None:
     result.stderr.fnmatch_lines(["*Invalid --snapshot-matplotlib-report type(s)*"])
     assert not any(
         "INTERNALERROR" in line
-        for line in result.outlines + result.errlines  # ty: ignore[unresolved-attribute]
+        for line in result.outlines + result.errlines  # ty: ignore[missing-attribute]
     )
 
 
@@ -95,7 +95,7 @@ def test_disabled_syrupy_is_a_usage_error(pytester: pytest.Pytester) -> None:
     result.stderr.fnmatch_lines(["*requires the syrupy pytest plugin*"])
     assert not any(
         "INTERNALERROR" in line
-        for line in result.outlines + result.errlines  # ty: ignore[unresolved-attribute]
+        for line in result.outlines + result.errlines  # ty: ignore[missing-attribute]
     )
 
 
