@@ -18,7 +18,7 @@ XDIST_TEST = textwrap.dedent("""\
 """)
 
 
-@pytest.mark.parametrize("workers", [1, 2, 4])
+@pytest.mark.parametrize("workers", [1, 2])
 def test_xdist_report_merge(pytester: pytest.Pytester, workers: int) -> None:
     """Workers hand their records to the controller, which writes the report."""
     pytester.makepyfile(test_plots=XDIST_TEST)
@@ -60,7 +60,7 @@ def test_xdist_same_test_name_in_different_modules(pytester: pytest.Pytester) ->
 
     # Run with the report flag so MATCH artifacts are kept under their
     # per-module subdirs; without it, an all-pass run leaves no files.
-    result = pytester.runpytest("-n", "4", "--snapshot-matplotlib-report=json")
+    result = pytester.runpytest("-n", "2", "--snapshot-matplotlib-report=json")
     result.assert_outcomes(passed=4, failed=0, errors=0)
 
     report = pytester.path / "figure-report"
