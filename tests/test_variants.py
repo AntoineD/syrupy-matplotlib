@@ -171,18 +171,29 @@ def make_changed(pytester: pytest.Pytester, canonical: str, changed: str) -> Non
 def make_variant(pytester: pytest.Pytester, canonical: str, variant: str) -> None:
     """Set up a module whose canonical and variant baselines differ.
 
-    Renders *canonical* into the canonical baseline, then *variant* into the
-    variant baseline through the real generation command, leaving the module
-    drawing *variant* — i.e. the state of an environment that renders
-    differently from the one the baselines were authored in.
+    Leaves the module drawing *variant*, with *canonical* as its canonical
+    baseline and *variant* as its variant baseline — i.e. the state of an
+    environment that renders differently from the one the baselines were
+    authored in. One update run renders both, *variant* from a module of its
+    own whose baseline is then moved into the variant tree: these are the
+    bytes a pin run writes, a baseline depending on the figure alone. The pin
+    run itself is the business of
+    `test_variants_live_outside_the_snapshot_directory`.
 
     Args:
         pytester: The pytester fixture.
         canonical: Test source whose figure becomes the canonical baseline.
         variant: Test source whose figure becomes the variant baseline.
     """
-    make_changed(pytester, canonical, variant)
-    pytester.runpytest("--snapshot-update", PIN).assert_outcomes(passed=1)
+    pytester.makepyfile(test_plots=canonical, test_variant_render=variant)
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=2)
+    rendered = canonical_path(pytester).parents[1] / "test_variant_render"
+    target = variant_path(pytester)
+    target.parent.mkdir(parents=True)
+    (rendered / "test_fig.png").rename(target)
+    rendered.rmdir()
+    (pytester.path / "test_variant_render.py").unlink()
+    pytester.makepyfile(test_plots=variant)
 
 
 def pin_second_parametrization(pytester: pytest.Pytester) -> Path:
@@ -301,7 +312,8 @@ def test_variants_live_outside_the_snapshot_directory(
     for, and a variant describing another environment is unused there by
     definition — see the two tests below.
     """
-    make_variant(pytester, canonical=PLOT_A, variant=PLOT_B)
+    make_changed(pytester, PLOT_A, PLOT_B)
+    pytester.runpytest("--snapshot-update", PIN).assert_outcomes(passed=1)
 
     assert (
         pytester.path / "__snapshots_variants__" / TAG / "test_plots" / "test_fig.png"
