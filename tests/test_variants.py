@@ -902,47 +902,6 @@ def test_absolute_snapshot_dirname_disables_variants(
     assert not (pytester.path / "__snapshots_variants__").exists()
 
 
-def test_pin_refuses_an_absolute_snapshot_dirname(
-    pytester: pytest.Pytester,
-) -> None:
-    """Pinning into a variant root no run can look up is refused."""
-    pytester.makepyfile(test_plots=PLOT_A)
-
-    result = pytester.runpytest(
-        "--snapshot-update",
-        PIN,
-        "--snapshot-dirname",
-        str(pytester.path / "abs-snapshots"),
-    )
-
-    assert result.ret != 0
-    result.stderr.fnmatch_lines([f"*{PIN} does not support an absolute*"])
-
-
-def test_pin_without_update_is_an_error(pytester: pytest.Pytester) -> None:
-    """Pinning is a modifier on `--snapshot-update`, not a mode of its own."""
-    pytester.makepyfile(test_plots=PLOT_A)
-
-    result = pytester.runpytest(PIN)
-
-    result.stderr.fnmatch_lines([f"*{PIN}*--snapshot-update*"])
-    assert result.ret != 0
-
-
-def test_pin_refuses_xdist(pytester: pytest.Pytester) -> None:
-    """Variant generation is single-process by construction.
-
-    Redundant-variant deletions and their reporting are per-worker
-    bookkeeping that would silently vanish from the controller's summary.
-    """
-    pytester.makepyfile(test_plots=PLOT_A)
-
-    result = pytester.runpytest("--snapshot-update", PIN, "-n", "2")
-
-    assert result.ret != 0
-    result.stderr.fnmatch_lines([f"*{PIN} does not run under pytest-xdist*"])
-
-
 def test_header_absent_without_pinning(pytester: pytest.Pytester) -> None:
     """A comparison run says nothing in the header.
 

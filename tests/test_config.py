@@ -371,10 +371,28 @@ def test_pin_with_an_absolute_snapshot_dirname_is_an_error(
     directory does not have; lookup is off there, so a pin run would record
     baselines nothing ever reads.
     """
-    with pytest.raises(pytest.UsageError, match="absolute"):
+    with pytest.raises(pytest.UsageError, match="does not support an absolute"):
         pytester.parseconfigure(
             "--snapshot-update",
             "--snapshot-matplotlib-pin-variant",
             "--snapshot-dirname",
             str(pytester.path / "abs-snapshots"),
+        )
+
+
+def test_pin_without_update_is_an_error(pytester: pytest.Pytester) -> None:
+    """Pinning is a modifier on `--snapshot-update`, not a mode of its own."""
+    with pytest.raises(pytest.UsageError, match="--snapshot-update"):
+        pytester.parseconfigure("--snapshot-matplotlib-pin-variant")
+
+
+def test_pin_under_xdist_is_an_error(pytester: pytest.Pytester) -> None:
+    """Variant generation is single-process by construction.
+
+    Redundant-variant deletions and their reporting are per-worker
+    bookkeeping that would silently vanish from the controller's summary.
+    """
+    with pytest.raises(pytest.UsageError, match="does not run under pytest-xdist"):
+        pytester.parseconfigure(
+            "--snapshot-update", "--snapshot-matplotlib-pin-variant", "-n", "2"
         )
