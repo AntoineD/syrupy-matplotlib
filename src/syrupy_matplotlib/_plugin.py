@@ -14,6 +14,7 @@ The plugin owns:
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -30,6 +31,7 @@ from ._types import ImageMatchStatus
 if TYPE_CHECKING:
     import weakref
     from collections.abc import Generator
+    from collections.abc import Iterator
 
     from matplotlib.figure import Figure
 
@@ -495,17 +497,20 @@ class Plugin:
         """Clear what an earlier session left in the artifact directory.
 
         Controller-only: a worker shares the directory with its siblings and
-        would delete artifacts they are still writing. Skipped under
-        ``--collect-only``, which runs no comparison and writes nothing — a
-        quick collection pass must not destroy the failure report the user
-        may be reading.
+        would delete artifacts they are still writing. Skipped for a session
+        that runs no test (``--collect-only``, ``--fixtures``,
+        ``--fixtures-per-test``, ``--setup-plan``), which runs no comparison
+        and writes nothing — a quick look at the suite must not destroy the
+        failure report the user may be reading.
 
         Args:
             session: The current pytest session.
         """
-        if self._is_xdist_worker or session.config.option.collectonly:
+        if self._is_xdist_worker or _runs_no_test(session.config):
             return
-        _clear_previous_artifacts(self.diff_dir)
+        _clear_previous_artifacts(
+            self.diff_dir, str(session.config.option.snapshot_dirname)
+        )
 
     def pytest_sessionfinish(
         self,
@@ -518,18 +523,22 @@ class Plugin:
         records: `_xdist.XdistCoordinator` merges them as each worker goes
         down, before the session finishes.
 
-        Skipped under ``--collect-only`` — no comparisons ran, and an empty
-        report would overwrite what the previous real run wrote.
+        Skipped for a session that runs no test (``--collect-only``,
+        ``--fixtures``, ``--fixtures-per-test``, ``--setup-plan``) — no
+        comparisons ran, and an empty report would overwrite what the
+        previous real run wrote. A worker still hands its records over then,
+        empty as they are: the controller takes a worker that published
+        nothing for one that died.
 
         Args:
             session: The current pytest session.
             exitstatus: Session exit code; a variant-writing run prunes
                 orphaned variants only when it is zero.
         """
-        if session.config.option.collectonly:
-            return
         if self._is_xdist_worker:
             _xdist.publish_worker_results(session.config, self.collector)
+            return
+        if _runs_no_test(session.config):
             return
 
         # Only a clean variant-writing run prunes: a failed one may be failing
@@ -546,7 +555,9 @@ class Plugin:
         elif self._should_auto_emit_failed_report(session):
             self._write_failed_only_html_report()
         else:
-            _remove_empty_subtree(self.diff_dir)
+            _remove_empty_subtree(
+                self.diff_dir, str(session.config.option.snapshot_dirname)
+            )
 
     def pytest_terminal_summary(
         self,
@@ -668,7 +679,63 @@ class Plugin:
         generate_failed_only_html_report(self.collector, self.diff_dir)
 
 
-def _clear_previous_artifacts(diff_dir: Path) -> None:
+def _runs_no_test(config: pytest.Config) -> bool:
+    """Tell whether this session only inspects the suite, running no test.
+
+    ``--setup-only`` is not one of these: it does set fixtures up, and a
+    fixture may compare a figure.
+
+    Args:
+        config: The pytest `Config` object.
+
+    Returns:
+        `True` under ``--collect-only``, ``--fixtures``,
+        ``--fixtures-per-test`` and ``--setup-plan``.
+    """
+    return any(
+        config.getoption(dest, default=False)
+        for dest in (
+            "collectonly",
+            "showfixtures",
+            "show_fixtures_per_test",
+            "setupplan",
+        )
+    )
+
+
+def _walk_owned_dirs(
+    root: Path, snapshot_dirname: str | None
+) -> Iterator[tuple[Path, list[str]]]:
+    """Walk the directories under *root* that the housekeeping may touch.
+
+    A report directory is free to contain the tests
+    (`--snapshot-matplotlib-report-dir=tests`), and with them the baselines:
+    the walk never enters a directory that holds baselines
+    (`_config.is_baseline_dir`), so nothing in one is deleted, whatever its
+    extension. Symbolic links to directories are not followed.
+
+    Args:
+        root: Directory to walk; yielded first. Nothing is yielded when it
+            does not exist.
+        snapshot_dirname: Syrupy's `--snapshot-dirname`, or `None` to walk
+            every directory.
+
+    Yields:
+        Each directory with the names of the files it holds, parents first.
+    """
+    for dirpath, dirnames, filenames in os.walk(root):
+        directory = Path(dirpath)
+        if snapshot_dirname is not None:
+            # In place: this is what keeps `os.walk` out of them.
+            dirnames[:] = [
+                name
+                for name in dirnames
+                if not _config.is_baseline_dir(directory / name, snapshot_dirname)
+            ]
+        yield directory, filenames
+
+
+def _clear_previous_artifacts(diff_dir: Path, snapshot_dirname: str) -> None:
     """Delete the reports and comparison images an earlier session wrote.
 
     `figure-report/` is meant to describe the run that just finished. A
@@ -683,17 +750,23 @@ def _clear_previous_artifacts(diff_dir: Path) -> None:
     own session rewrites at session end, so a concurrent run loses nothing
     here that it will not rewrite.
 
+    The directories that hold baselines are left alone, see
+    `_walk_owned_dirs`.
+
     Args:
         diff_dir: The artifact directory to clear.
+        snapshot_dirname: Syrupy's `--snapshot-dirname`.
     """
     for name in _REPORT_FILENAMES:
         with contextlib.suppress(OSError):
             (diff_dir / name).unlink(missing_ok=True)
     # Hardcoded rather than read off `MplFigureExtension.file_extension`:
     # this module must not import the matplotlib-heavy extension.
-    for image in diff_dir.rglob("*.png"):
-        with contextlib.suppress(OSError):
-            image.unlink()
+    for directory, filenames in _walk_owned_dirs(diff_dir, snapshot_dirname):
+        for name in filenames:
+            if name.endswith(".png"):
+                with contextlib.suppress(OSError):
+                    (directory / name).unlink()
 
 
 def _prune_orphaned_variants(session: pytest.Session, tag: str) -> list[Path]:
@@ -744,19 +817,20 @@ def _prune_orphaned_variants(session: pytest.Session, tag: str) -> list[Path]:
     return pruned
 
 
-def _remove_empty_subtree(root: Path) -> None:
+def _remove_empty_subtree(root: Path, snapshot_dirname: str | None = None) -> None:
     """Remove *root* and any empty descendants. No-op if *root* is missing.
 
-    Walks bottom-up so a directory whose children all become empty is
+    Goes bottom-up so a directory whose children all become empty is
     itself eligible for removal in the same pass.
 
     Args:
         root: Directory to prune; left untouched if it contains files.
+        snapshot_dirname: Syrupy's `--snapshot-dirname`, to leave alone the
+            directories that hold baselines, empty or not (see
+            `_walk_owned_dirs`); `None` to prune every directory.
     """
-    if not root.exists():
-        return
-    for d in sorted((p for p in root.rglob("*") if p.is_dir()), reverse=True):
+    directories = [d for d, _ in _walk_owned_dirs(root, snapshot_dirname)]
+    # `root` sorts before everything below it, so it goes last.
+    for d in sorted(directories, reverse=True):
         with contextlib.suppress(OSError):
             d.rmdir()
-    with contextlib.suppress(OSError):
-        root.rmdir()

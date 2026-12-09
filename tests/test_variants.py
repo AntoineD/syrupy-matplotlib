@@ -881,18 +881,44 @@ def test_pin_without_update_is_an_error(pytester: pytest.Pytester) -> None:
     assert result.ret != 0
 
 
-def test_pin_refuses_xdist(pytester: pytest.Pytester) -> None:
+@pytest.mark.parametrize(
+    "xdist_args",
+    [("-n", "2"), ("--dist", "load", "--tx", "2*popen")],
+    ids=["numprocesses", "dist-and-tx"],
+)
+def test_pin_refuses_xdist(
+    pytester: pytest.Pytester, xdist_args: tuple[str, ...]
+) -> None:
     """Variant generation is single-process by construction.
 
     Redundant-variant deletions and their reporting are per-worker
     bookkeeping that would silently vanish from the controller's summary.
+    `-n` is only a shortcut: xdist distributes just as well when given the
+    distribution mode and the workers separately.
     """
     pytester.makepyfile(test_plots=PLOT_A)
 
-    result = pytester.runpytest("--snapshot-update", PIN, "-n", "2")
+    result = pytester.runpytest("--snapshot-update", PIN, *xdist_args)
 
     assert result.ret != 0
     result.stderr.fnmatch_lines([f"*{PIN} does not run under pytest-xdist*"])
+
+
+@pytest.mark.parametrize(
+    "xdist_args",
+    [("-n", "0"), ("--dist", "load"), ("-p", "no:xdist")],
+    ids=["no-workers", "dist-without-workers", "xdist-disabled"],
+)
+def test_pin_runs_when_xdist_does_not_distribute(
+    pytester: pytest.Pytester, xdist_args: tuple[str, ...]
+) -> None:
+    """xdist installed, or even asked for, is not xdist distributing the tests."""
+    pytester.makepyfile(test_plots=PLOT_A)
+    pytester.runpytest("--snapshot-update", "-p", "no:xdist")
+
+    result = pytester.runpytest("--snapshot-update", PIN, *xdist_args)
+
+    result.assert_outcomes(passed=1)
 
 
 def test_header_absent_without_pinning(pytester: pytest.Pytester) -> None:

@@ -91,12 +91,18 @@ def generate_snapshot_assertion(
             update_snapshots=bool(request.config.option.update_snapshots),
             mpl_params=params,
             auto=plugin.config.auto,
+            # Absent from the oldest supported syrupy, hence the default.
+            update_new_snapshots_only=bool(
+                getattr(request.config.option, "update_new_snapshots_only", False)
+            ),
         )
         request.node.stash[AUTO_STATE_KEY] = (assertion, baseline_figs)
         try:
             yield assertion
         finally:
-            close_auto_figures(assertion, baseline_figs)
+            # Read back from the stash: `with_defaults` / `use_extension`
+            # hand the duty to the assertion they derive.
+            close_auto_figures(*request.node.stash[AUTO_STATE_KEY])
 
 
 def collect_new_figures(baseline_figs: weakref.WeakSet[Figure]) -> list[Figure]:
@@ -157,7 +163,9 @@ def run_auto_assertions(item: pytest.Item) -> None:
         return
 
     new_figures = collect_new_figures(baseline_figs)
-    if not new_figures and not assertion._mpl_asserted_figs:
+    # `has_compared`, not the emptiness of the weak set: a figure asserted,
+    # closed and garbage-collected before the test ends has left the set.
+    if not new_figures and not assertion._mpl_asserted_figs.has_compared:
         _warn_nothing_compared(item)
         return
 

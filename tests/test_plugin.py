@@ -765,3 +765,90 @@ def test_composed_style_list_renders(pytester: pytest.Pytester) -> None:
 
     pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
     pytester.runpytest("-v").assert_outcomes(passed=1, errors=0)
+
+
+# ── Derived assertions ──────────────────────────────────────────────────────
+
+
+def test_use_extension_wrapper_fixture(pytester: pytest.Pytester) -> None:
+    """A wrapper fixture may return `snapshot_matplotlib.use_extension(...)`.
+
+    Syrupy rebuilds the assertion from its own fields, which cannot build
+    this plugin's class. The derived assertion also takes over the auto
+    path, so a figure the test leaves unasserted goes through the custom
+    extension too, and an explicit assertion is not compared a second time.
+    """
+    pytester.makeconftest(
+        textwrap.dedent("""\
+            from pathlib import Path
+
+            import pytest
+            from syrupy_matplotlib import MplFigureExtension
+
+            class LoggingExtension(MplFigureExtension):
+                def serialize(self, data, **kwargs):
+                    with Path("serialized.txt").open("a") as log:
+                        log.write(f"{self._mpl_last_stem}\\n")
+                    return super().serialize(data, **kwargs)
+
+            @pytest.fixture
+            def snapshot_matplotlib(snapshot_matplotlib):
+                return snapshot_matplotlib.use_extension(LoggingExtension)
+        """)
+    )
+    pytester.makepyfile(
+        test_plots=textwrap.dedent("""\
+            import matplotlib.pyplot as plt
+
+            def test_explicit(snapshot_matplotlib):
+                fig, ax = plt.subplots()
+                ax.plot([1, 2, 3])
+                assert fig == snapshot_matplotlib
+
+            def test_auto(snapshot_matplotlib):
+                fig, ax = plt.subplots()
+                ax.plot([3, 2, 1])
+        """)
+    )
+
+    result = pytester.runpytest("--snapshot-update")
+
+    result.assert_outcomes(passed=2)
+    result.stdout.fnmatch_lines(["Images: 2 created"])
+    assert "compared no figure" not in result.stdout.str()
+    serialized = (pytester.path / "serialized.txt").read_text().split()
+    assert serialized == ["test_explicit", "test_auto"]
+
+
+# ── Garbage-collected figures ───────────────────────────────────────────────
+
+
+def test_collected_figure_still_counts_as_compared(pytester: pytest.Pytester) -> None:
+    """A figure asserted, closed and garbage-collected was still compared.
+
+    The set of asserted figures is weak, so such a figure leaves it before
+    the test ends; the "compared no figure" warning must not read the empty
+    set as a test that compared nothing.
+    """
+    pytester.makepyfile(
+        test_plots=textwrap.dedent("""\
+            import gc
+
+            import matplotlib.pyplot as plt
+
+            def compare(snapshot_matplotlib):
+                fig, ax = plt.subplots()
+                ax.plot([1, 2, 3])
+                assert fig == snapshot_matplotlib
+                plt.close(fig)
+
+            def test_helper(snapshot_matplotlib):
+                compare(snapshot_matplotlib)
+                gc.collect()
+        """)
+    )
+
+    result = pytester.runpytest("--snapshot-update", "-v")
+
+    result.assert_outcomes(passed=1)
+    assert "compared no figure" not in result.stdout.str()

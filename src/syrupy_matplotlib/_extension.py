@@ -126,6 +126,15 @@ class MplFigureExtension(SingleFileSnapshotExtension):
     comparison run is about to pass off a variant nothing can regenerate.
     Makes `serialize()` refuse the snapshot."""
 
+    _mpl_create_missing: bool = False
+    """`True` under syrupy's `--snapshot-update-new-only`, where a missing
+    baseline is written instead of failing; stamped by the assertion."""
+
+    _mpl_baseline_absent: bool = False
+    """`True` when the read for the current assertion found no baseline at
+    all, canonical or variant. Reset by the assertion, set by
+    `read_snapshot_data_from_location`."""
+
     _mpl_scanned_dirs: set[str] = set()  # ruff: ignore[mutable-class-default]
     """Snapshot directories already scanned for variant subdirectories.
     Class-level so the scan happens once per directory, not once per
@@ -185,6 +194,7 @@ class MplFigureExtension(SingleFileSnapshotExtension):
         # run create the canonical baseline it is supposed to compare with.
         if data is None and self._mpl_write_variants:
             self._mpl_canonical_missing = True
+        self._mpl_baseline_absent = data is None
         return data
 
     def discover_snapshots(
@@ -389,8 +399,12 @@ class MplFigureExtension(SingleFileSnapshotExtension):
         # Update mode: ``matches()`` is not called for brand-new baselines
         # (syrupy writes the snapshot directly). Emit a "created" record
         # here so the terminal summary can count it — after serialization,
-        # so a savefig failure isn't counted as a created baseline.
-        if self._mpl_update_snapshots:
+        # so a savefig failure isn't counted as a created baseline. The same
+        # holds for the one baseline `--snapshot-update-new-only` writes: the
+        # missing one.
+        if self._mpl_update_snapshots or (
+            self._mpl_create_missing and self._mpl_baseline_absent
+        ):
             self._record(stem, _GENERATED_RESULT)
 
         return png_bytes

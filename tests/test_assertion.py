@@ -162,3 +162,43 @@ def test_describe_failure_falls_back_without_an_execution(
     ext._mpl_last_failure_message = "Images differ (RMS 3.000 > tolerance 0.0)"
 
     assert _describe_failure(snap, ext) == "Images differ (RMS 3.000 > tolerance 0.0)"
+
+
+def test_with_defaults_derives_a_matplotlib_assertion(
+    pytester: pytest.Pytester,
+) -> None:
+    """The derived assertion keeps the matplotlib state syrupy knows nothing of."""
+
+    class CustomExtension(MplFigureExtension):
+        pass
+
+    snap = _make_assertion(pytester)
+    snap.set_defaults(tolerance=7.0, auto=False)
+
+    def matcher(**_: object) -> None:
+        return None
+
+    derived = snap.with_defaults(extension_class=CustomExtension, matcher=matcher)
+
+    assert isinstance(derived, MplSnapshotAssertion)
+    assert derived is not snap
+    assert derived.extension_class is CustomExtension
+    assert derived.matcher is matcher
+    assert derived._mpl_params == snap._mpl_params
+    assert derived._mpl_auto is False
+    assert derived._mpl_asserted_figs is snap._mpl_asserted_figs
+
+
+def test_asserted_figs_remember_a_collected_figure(pytester: pytest.Pytester) -> None:
+    """The weak set forgets a dead figure, but not that it was compared."""
+    snap = _make_assertion(pytester)
+    assert snap._mpl_asserted_figs.has_compared is False
+    fig = plt.figure()
+    snap._mpl_asserted_figs.add(fig)
+
+    plt.close(fig)
+    del fig
+    gc.collect()
+
+    assert len(snap._mpl_asserted_figs) == 0
+    assert snap._mpl_asserted_figs.has_compared is True

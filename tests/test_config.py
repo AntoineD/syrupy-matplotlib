@@ -343,3 +343,31 @@ def test_pin_with_an_absolute_snapshot_dirname_is_an_error(
             "--snapshot-dirname",
             str(pytester.path / "abs-snapshots"),
         )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "tests/__snapshots__",
+        "tests/__snapshots__/reports",
+        "tests/__snapshots_variants__/reports",
+    ],
+    ids=["snapshot-dir", "below-snapshot-dir", "below-variant-root"],
+)
+def test_report_dir_rejects_a_directory_holding_baselines(
+    pytester: pytest.Pytester, raw: str
+) -> None:
+    """The directory the plugin clears cannot be one the baselines live in."""
+    with pytest.raises(pytest.UsageError, match="which holds baselines"):
+        pytester.parseconfigure(f"--snapshot-matplotlib-report-dir={raw}")
+
+
+def test_report_dir_rejects_a_custom_snapshot_dirname(
+    pytester: pytest.Pytester,
+) -> None:
+    """The snapshot directory is the one `--snapshot-dirname` names."""
+    with pytest.raises(pytest.UsageError, match="which holds baselines"):
+        pytester.parseconfigure(
+            "--snapshot-dirname=baselines",
+            "--snapshot-matplotlib-report-dir=tests/baselines",
+        )

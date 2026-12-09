@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import json
 import textwrap
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    import pytest
+import pytest
 
 REPORT_TEST = textwrap.dedent("""\
     import matplotlib.pyplot as plt
@@ -343,3 +341,82 @@ def test_report_dir_ini_relocates_artifacts(pytester: pytest.Pytester) -> None:
 
     assert (pytester.path / ".figures" / "results.json").exists()
     assert not (pytester.path / "figure-report").exists()
+
+
+@pytest.mark.parametrize(
+    "flag",
+    ["--fixtures", "--fixtures-per-test", "--setup-plan"],
+    ids=["fixtures", "fixtures-per-test", "setup-plan"],
+)
+def test_inspecting_the_suite_preserves_the_previous_failure_report(
+    pytester: pytest.Pytester, flag: str
+) -> None:
+    """Listing fixtures or planning setup runs no test, like `--collect-only`."""
+    pytester.makepyfile(test_plots=REPORT_TEST)
+    pytester.runpytest("--snapshot-update")
+    pytester.makepyfile(test_plots=CHANGED_TEST)
+    pytester.runpytest().assert_outcomes(passed=1, failed=1)
+    report = pytester.path / "figure-report" / "report.html"
+    images = sorted((pytester.path / "figure-report").rglob("*.png"))
+    assert report.exists()
+    assert images
+
+    pytester.runpytest(flag)
+
+    assert report.exists()
+    assert sorted((pytester.path / "figure-report").rglob("*.png")) == images
+
+
+def test_missing_baseline_record_keeps_the_per_call_tolerance(
+    pytester: pytest.Pytester,
+) -> None:
+    """The record of a missing baseline names the tolerance of its assertion.
+
+    Syrupy reverts the per-call override before the record is built.
+    """
+    pytester.makepyfile(
+        test_plots=textwrap.dedent("""\
+            import matplotlib.pyplot as plt
+
+            def test_one(snapshot_matplotlib):
+                fig, ax = plt.subplots(); ax.plot([1, 2, 3])
+                assert fig == snapshot_matplotlib(tolerance=7.5)
+        """)
+    )
+
+    pytester.runpytest("--snapshot-matplotlib-report=json").assert_outcomes(failed=1)
+
+    results = json.loads(
+        (pytester.path / "figure-report" / "results.json").read_text(encoding="utf-8")
+    )
+    (record,) = results["results"].values()
+    assert record["image_status"] == "missing"
+    assert record["tolerance"] == 7.5
+
+
+def test_report_dir_holding_the_tests_keeps_the_baselines(
+    pytester: pytest.Pytester,
+) -> None:
+    """A report directory that contains the tests does not cost the baselines.
+
+    The session-start sweep deletes every `*.png` under the report directory,
+    and the session-finish one removes its empty subdirectories; both stay
+    out of `__snapshots__/` and `__snapshots_variants__/`.
+    """
+    tests = pytester.mkdir("tests")
+    (tests / "test_plots.py").write_text(REPORT_TEST, encoding="utf-8")
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=2)
+    baselines = sorted((tests / "__snapshots__").rglob("*.png"))
+    assert len(baselines) == 2
+    variant = tests / "__snapshots_variants__" / "mpl-0.1" / "test_plots" / "x.png"
+    variant.parent.mkdir(parents=True)
+    variant.write_bytes(b"another environment's baseline")
+    empty = tests / "__snapshots__" / "test_other"
+    empty.mkdir()
+
+    result = pytester.runpytest("--snapshot-matplotlib-report-dir=tests")
+
+    result.assert_outcomes(passed=2)
+    assert sorted((tests / "__snapshots__").rglob("*.png")) == baselines
+    assert variant.exists()
+    assert empty.is_dir()

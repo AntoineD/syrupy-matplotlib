@@ -23,6 +23,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Under pytest-xdist, a worker that dies before its session finishes — a
   crash, out of memory, a timeout — is now reported with a warning instead
   of having its comparisons vanish from the summary and reports silently.
+- A report directory that contains the tests
+  (`--snapshot-matplotlib-report-dir=tests`) no longer has every baseline
+  deleted at the start of the session: clearing the previous run's images
+  and removing empty directories now stay out of the snapshot directory
+  (`--snapshot-dirname`) and of `__snapshots_variants__/`. A report directory
+  that is one of those, or lies in one, is refused.
+- `snapshot_matplotlib.use_extension(...)` and `.with_defaults(...)` no
+  longer raise `TypeError`. The fixture they return keeps the matplotlib
+  parameters and the `auto` setting, and auto-asserts and auto-closes the
+  figures of the test, so a wrapper fixture can return it.
+- Syrupy's `--snapshot-update-new-only` now creates the missing figure
+  baselines, counted as created in the summary, instead of failing the
+  tests. An existing baseline that differs still fails.
+- `--snapshot-matplotlib-pin-variant` is now refused whenever pytest-xdist
+  distributes the tests, not only with `-n`: `--dist load --tx '2*popen'`
+  used to run the pin in the workers.
+- `pytest --fixtures`, `--fixtures-per-test` and `--setup-plan` no longer
+  delete the previous run's report and images, as `--collect-only` already
+  did not.
+- A test whose figure was compared, closed and garbage-collected before the
+  test ended no longer gets the "snapshot_matplotlib compared no figure"
+  warning.
+- The report entry of a missing baseline shows the tolerance of
+  `snapshot_matplotlib(tolerance=...)` instead of the default one.
 
 ## [0.3.0] - 2026-07-28
 

@@ -39,6 +39,9 @@ deleted by the next `--snapshot-update`. See
 `_extension.MplFigureExtension._build_variant_root`.
 """
 
+DEFAULT_SNAPSHOT_DIRNAME = "__snapshots__"
+"""Default of syrupy's `--snapshot-dirname`, for a config without that option."""
+
 DEFAULT_TOLERANCE = "0"
 """Default `snapshot_matplotlib_tolerance`; matches `matplotlib.testing`."""
 
@@ -91,6 +94,31 @@ def derive_variant_tag() -> str:
     minor = rest.partition(".")[0]
     tag = f"mpl-{major}.{minor}"
     return tag if VARIANT_TAG_PATTERN.fullmatch(tag) else ""
+
+
+def is_baseline_dir(path: Path, snapshot_dirname: str) -> bool:
+    """Tell whether a directory is one that holds baselines, going by its name.
+
+    Two directories do: syrupy's snapshot directory, which also holds the
+    snapshots of every other syrupy extension, and the variant root. The
+    report directory's housekeeping deletes files by extension and removes
+    empty directories, so it must stay out of both wherever it meets them.
+
+    Args:
+        path: The directory to test.
+        snapshot_dirname: Syrupy's `--snapshot-dirname`: a name, a nested
+            relative path, or an absolute path.
+
+    Returns:
+        `True` when *path* is the variant root or a snapshot directory.
+    """
+    for name in (Path(snapshot_dirname), Path(VARIANT_ROOT_DIRNAME)):
+        if name.is_absolute():
+            if path.resolve() == name.resolve():
+                return True
+        elif name.parts and path.parts[-len(name.parts) :] == name.parts:
+            return True
+    return False
 
 
 def _read_ini(config: pytest.Config, option: str, default: str) -> str:
@@ -217,8 +245,9 @@ def resolve_config(config: pytest.Config) -> Config:
             value, if `snapshot_matplotlib_tolerance` is not a number, if
             `snapshot_matplotlib_savefig_kwargs` is not a JSON object, if the
             report directory resolves to the pytest rootpath or one of its
-            ancestors, or if `--snapshot-matplotlib-pin-variant` is used
-            without `--snapshot-update`, under pytest-xdist, with an absolute
+            ancestors, or lies in a directory that holds baselines, or if
+            `--snapshot-matplotlib-pin-variant` is used without
+            `--snapshot-update`, under pytest-xdist, with an absolute
             `--snapshot-dirname`, or without matplotlib version metadata to
             derive a tag from.
     """
@@ -326,10 +355,10 @@ def _resolve_variant(config: pytest.Config) -> tuple[str, bool]:
     # Reading variants is xdist-safe; writing them is not: redundant-variant
     # deletions and their reporting are per-worker bookkeeping that never
     # reaches the controller's summary.
-    if config.getoption("numprocesses", default=None):
+    if _is_distributing(config):
         msg = (
             "--snapshot-matplotlib-pin-variant does not run under "
-            "pytest-xdist; rerun without -n."
+            "pytest-xdist; rerun without -n, --dist and --tx."
         )
         raise ValueError(msg)
     # The variant root is defined as sitting beside the test files; an
@@ -354,6 +383,28 @@ def _resolve_variant(config: pytest.Config) -> tuple[str, bool]:
     return variant, True
 
 
+def _is_distributing(config: pytest.Config) -> bool:
+    """Tell whether pytest-xdist distributes this run's tests to workers.
+
+    This is xdist's own test for registering its distributed session, read
+    off the options rather than off that plugin, which xdist registers after
+    this plugin is configured. `-n` is only a shortcut for the two options —
+    xdist has expanded it by the time plugins are configured — so
+    `--dist load --tx '2*popen'` distributes with `numprocesses` unset, and
+    `-n 0` does not distribute at all.
+
+    Args:
+        config: The pytest `Config` object.
+
+    Returns:
+        `True` when the tests run in xdist workers; always `False` without
+        the xdist plugin, whose options are then absent.
+    """
+    return config.getoption("dist", default="no") != "no" and bool(
+        config.getoption("tx", default=None)
+    )
+
+
 def _resolve_report_dir(config: pytest.Config) -> Path:
     """Resolve the artifact directory from the CLI flag, then the INI option.
 
@@ -370,7 +421,8 @@ def _resolve_report_dir(config: pytest.Config) -> Path:
 
     Raises:
         ValueError: If the directory resolves to the pytest rootpath or one
-            of its ancestors.
+            of its ancestors, or if it is, or lies in, a directory that holds
+            baselines.
     """
     raw = config.getoption(
         "--snapshot-matplotlib-report-dir", default=None
@@ -390,4 +442,27 @@ def _resolve_report_dir(config: pytest.Config) -> Path:
             "must be a directory of its own."
         )
         raise ValueError(msg)
+    # The other way round: a report directory in a snapshot directory or in
+    # the variant root. The housekeeping stays out of those wherever it meets
+    # one below the report directory (`_plugin._walk_owned_dirs`), which it
+    # cannot do when the report directory itself is in one — and syrupy would
+    # report every artifact written there as an unused snapshot. Only the part
+    # of the path below the rootpath is looked at, so a project checked out
+    # under a directory of that name still runs.
+    snapshot_dirname = str(
+        config.getoption("snapshot_dirname", default=DEFAULT_SNAPSHOT_DIRNAME)
+    )
+    resolved_root = rootpath.resolve()
+    resolved = report_dir.resolve()
+    for directory in (resolved, *resolved.parents):
+        if directory == resolved_root:
+            break
+        if is_baseline_dir(directory, snapshot_dirname):
+            msg = (
+                f"Invalid report directory {raw!r}: it is, or lies in, "
+                f"{directory}, which holds baselines. The plugin owns the "
+                "report directory and clears its reports and *.png files at "
+                "session start, so it must be a directory of its own."
+            )
+            raise ValueError(msg)
     return report_dir

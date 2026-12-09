@@ -6,7 +6,10 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING
 
+import pytest
+
 from syrupy_matplotlib._extension import MplFigureExtension
+from syrupy_matplotlib._plugin import _clear_previous_artifacts
 from syrupy_matplotlib._plugin import _format_category_line
 from syrupy_matplotlib._plugin import _remove_empty_subtree
 from syrupy_matplotlib._plugin import pytest_unconfigure
@@ -114,3 +117,35 @@ def test_remove_empty_subtree_keeps_non_empty_root(tmp_path: Path) -> None:
     assert root.exists()
     assert keeper.exists()
     assert not nested.exists()
+
+
+@pytest.mark.parametrize(
+    ("snapshot_dirname", "protected"),
+    [
+        ("__snapshots__", "__snapshots__"),
+        ("__snapshots__", "__snapshots_variants__"),
+        ("baselines", "baselines"),
+        ("data/baselines", "data/baselines"),
+    ],
+    ids=["snapshot-dir", "variant-root", "custom-dirname", "nested-dirname"],
+)
+def test_housekeeping_stays_out_of_baseline_directories(
+    tmp_path: Path, snapshot_dirname: str, protected: str
+) -> None:
+    """Neither sweep deletes from, or prunes, a directory that holds baselines."""
+    root = tmp_path / "tests"
+    baseline = root / protected / "test_plots" / "test_one.png"
+    baseline.parent.mkdir(parents=True)
+    baseline.write_bytes(b"baseline")
+    empty = root / protected / "test_other"
+    empty.mkdir()
+    artifact = root / "tests" / "test_plots" / "test_one-diff.png"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"artifact")
+
+    _clear_previous_artifacts(root, snapshot_dirname)
+    _remove_empty_subtree(root, snapshot_dirname)
+
+    assert baseline.exists()
+    assert empty.is_dir()
+    assert not artifact.parent.exists()
