@@ -85,7 +85,7 @@ def generate_snapshot_assertion(
             manager.canvas.figure for manager in Gcf.figs.values()
         )
         assertion = MplSnapshotAssertion(
-            session=request.config._syrupy,  # ty: ignore[unresolved-attribute]
+            session=request.config._syrupy,  # ty: ignore[missing-attribute]
             extension_class=MplFigureExtension,
             test_location=PyTestLocation(request.node),
             update_snapshots=bool(request.config.option.update_snapshots),

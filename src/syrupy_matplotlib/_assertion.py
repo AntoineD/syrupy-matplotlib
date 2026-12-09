@@ -75,7 +75,7 @@ class MplSnapshotAssertion(SnapshotAssertion):
         # would let a new figure reusing the address masquerade as asserted.
         self._mpl_asserted_figs: weakref.WeakSet[Figure] = weakref.WeakSet()
 
-    def __call__(  # ty: ignore[invalid-method-override]
+    def __call__(  # ty: ignore[incompatible-method-override]
         self,
         *,
         tolerance: float | None = None,
@@ -128,7 +128,7 @@ class MplSnapshotAssertion(SnapshotAssertion):
             )
         if auto is not None:
             self._mpl_auto = bool(auto)
-        return super().__call__(  # ty: ignore[invalid-return-type]
+        return super().__call__(  # ty: ignore[invalid-explicit-return]
             name=name,
             matcher=matcher,
             diff=diff,

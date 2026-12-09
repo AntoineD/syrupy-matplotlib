@@ -1253,7 +1253,7 @@ dev = [
     { name = "pytest-sugar", specifier = ">=1" },
     { name = "pytest-xdist", specifier = ">=3" },
     { name = "ruff", specifier = ">=0.9" },
-    { name = "ty", specifier = ">=0.0.34" },
+    { name = "ty", specifier = ">=1.0.0" },
 ]
 
 [[package]]
