@@ -75,8 +75,6 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --all-extras --dev --python 3.13
-      # No --cov here: .coveragerc resolves data_file through ${PWD}, which
-      # the Windows runner's shell does not set.
       - run: uv run pytest -n auto
 
   # Proves the dependency floors in pyproject.toml are actually installable

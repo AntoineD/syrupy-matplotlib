@@ -36,11 +36,11 @@ just install        # uv sync
 ### Coverage and pytester subprocesses
 
 `--runpytest=subprocess` means pytester spawns fresh Python processes that
-don't inherit the parent's coverage tracer. `tests/conftest.py::pytest_configure`
-sets `COVERAGE_PROCESS_START` when the `pytest-cov` plugin is active; the
-`coverage` package's site `.pth` then calls `coverage.process_startup()` in
-each subprocess. Without this, coverage drops to ~49% and you get a
-`module-not-measured` warning.
+don't inherit the parent's coverage tracer. `patch = subprocess` in
+`.coveragerc` makes coverage export its configuration in
+`COVERAGE_PROCESS_CONFIG` when it starts; the `coverage` package's site `.pth`
+then starts measuring in each subprocess. Without this, coverage drops to ~49%
+and you get a `module-not-measured` warning.
 
 ### Workflow for iterating on the plugin itself
 

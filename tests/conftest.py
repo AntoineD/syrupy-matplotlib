@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -25,21 +24,6 @@ os.environ.setdefault("MPLBACKEND", "agg")
 # which multiplies their CPU time for nothing: neither rendering nor the RMS
 # comparison uses BLAS.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-
-
-def pytest_configure(config: pytest.Config) -> None:
-    """Propagate coverage to pytester subprocesses via ``COVERAGE_PROCESS_START``.
-
-    ``--runpytest=subprocess`` spawns fresh Python processes that do not
-    inherit the parent's coverage tracer. The ``coverage`` package ships a
-    site ``.pth`` that calls ``coverage.process_startup()`` when this env
-    var is set, so subprocesses start measuring on import.
-    """
-    if config.pluginmanager.hasplugin("_cov"):  # pragma: no branch
-        os.environ.setdefault(
-            "COVERAGE_PROCESS_START",
-            str(Path(__file__).parent.parent / ".coveragerc"),
-        )
 
 
 @pytest.fixture(autouse=True)
