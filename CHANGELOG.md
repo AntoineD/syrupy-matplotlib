@@ -8,21 +8,58 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Support Python 3.15.
+
 ### Changed
 
 - Support syrupy 6.1. The syrupy requirement is now `>=5.1,<6.2`, capped
   at the newest tested minor rather than the major, since the plugin reads
   syrupy private API that a minor release may reshape.
 - Under pytest-xdist, workers hand their results to the controller through
-  xdist instead of `_results-*.json` files in the report directory. Workers
-  on another filesystem (`--tx ssh=...`) now count in the summary and
-  reports too; their images still stay on the worker hosts.
+  xdist instead of `_results-*.json` files in the report directory; any
+  such files an earlier version left are deleted when a session starts.
+  Workers on another filesystem (`--tx ssh=...`) now count in the summary
+  and reports too; their images still stay on the worker hosts, so the HTML
+  report gives their paths instead of showing them. A worker running a
+  version of the plugin that records results differently is set aside and
+  named in the terminal summary, and the other workers still count.
+- The reports are now written, and an xdist worker hands its results over,
+  after every plain `pytest_sessionfinish` hook, conftest ones included,
+  so that xdist has shut its workers down first whatever the hook order.
+  This happens even when one of those hooks fails, though a
+  `--snapshot-matplotlib-pin-variant` run then deletes no orphaned variant:
+  that takes a clean run. A hook that reads
+  `figure-report/` must wrap `pytest_sessionfinish`
+  (`@pytest.hookimpl(wrapper=True)`, without `trylast`) and read after its
+  `yield`.
+- Minimum supported matplotlib is now 3.6 (was 3.5). 3.6 is the first
+  release with cp311 wheels, so 3.5 would need a C++ toolchain on the new
+  minimum Python.
+- A report run (`--snapshot-matplotlib-report`) keeps a figure that matches
+  its baseline byte for byte once, as `<stem>.png`, instead of also writing
+  `<stem>-expected.png`: `results.json` names that file as both
+  `result_image` and `baseline_image`, and the HTML report shows it twice.
+- pytest starts faster in a project with the plugin installed. matplotlib's
+  version is looked up only when a figure snapshot or a pin run needs it,
+  and `matplotlib.testing.compare`, whose import probes for ImageMagick,
+  Ghostscript and Inkscape by running them, is imported only for a figure
+  that differs from its baseline or for `remove_text`.
+
+### Removed
+
+- Support for Python 3.10, which reaches its end of life in October 2026.
+  Python 3.11 is now the minimum.
 
 ### Fixed
 
 - Under pytest-xdist, a worker that dies before its session finishes — a
-  crash, out of memory, a timeout — is now reported with a warning instead
-  of having its comparisons vanish from the summary and reports silently.
+  crash, out of memory, a timeout — or that finishes without handing over
+  its results is now named in the terminal summary, under the image
+  counts, instead of having its comparisons vanish from the summary and
+  reports silently. The line appears once some worker has handed over a
+  comparison, so a suite without figure snapshots stays quiet.
 - A report directory that contains the tests
   (`--snapshot-matplotlib-report-dir=tests`) no longer has every baseline
   deleted at the start of the session: clearing the previous run's images

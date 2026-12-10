@@ -30,8 +30,8 @@ class ResultRecord:
     so a test asserting several figures yields several records."""
 
     image_status: str
-    """`ImageMatchStatus` value. Every record describes a comparison that ran,
-    so there is no "pending" state."""
+    """`ImageMatchStatus` value, checked as the record is built. Every record
+    describes a comparison that ran, so there is no "pending" state."""
 
     rms: float | None = None
     """RMS pixel difference, or `None`."""
@@ -43,7 +43,8 @@ class ResultRecord:
     """Relative path to the result image from the results root, or `None`."""
 
     baseline_image: str | None = None
-    """Relative path to the baseline image, or `None`."""
+    """Relative path to the baseline image, or `None`. The same file as
+    `result_image` when the two images are byte-identical."""
 
     diff_image: str | None = None
     """Relative path to the diff image, or `None`."""
@@ -56,6 +57,16 @@ class ResultRecord:
     canonical baseline was used. Lets a report reader tell the two apart —
     `baseline_image` points at the copy under the report directory, which
     looks the same either way."""
+
+    def __post_init__(self) -> None:
+        """Check that `image_status` is an `ImageMatchStatus` value.
+
+        Any other value raises `ValueError` now rather than when `passed`
+        reads it, which happens only as the reports are written: by then, a
+        record built from data this version cannot read — an xdist worker's,
+        say — is too late to set aside.
+        """
+        ImageMatchStatus(self.image_status)
 
     @property
     def passed(self) -> bool:
@@ -262,9 +273,19 @@ class ResultCollector:
         The `passed` key in each dict is recomputed from `image_status` on
         read, so it's stripped before reconstruction.
 
+        All or nothing: every record is rebuilt, which checks its status,
+        before any is stored, so data that does not load — with a field or a
+        status this version does not know — raises (`TypeError`,
+        `ValueError`) and leaves the collector as it was. The records of a
+        worker running another version of the plugin do not get this far:
+        `_xdist` sets aside any tagged with another format than this
+        version's, whatever changed in them.
+
         Args:
             data: Dictionary produced by a worker's `to_serializable()`.
         """
-        for name, rec_dict in data.items():
-            payload = {k: v for k, v in rec_dict.items() if k != "passed"}
-            self._records[name] = ResultRecord(**payload)
+        records = {
+            name: ResultRecord(**{k: v for k, v in rec_dict.items() if k != "passed"})
+            for name, rec_dict in data.items()
+        }
+        self._records.update(records)

@@ -8,26 +8,42 @@ from typing import TYPE_CHECKING
 import pytest
 
 from syrupy_matplotlib import _config
+from syrupy_matplotlib._config import Config
 from syrupy_matplotlib._config import resolve_config
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
+def make_default_config(pytester: pytest.Pytester) -> Config:
+    """Return the `Config` a run that sets no option resolves to.
+
+    Args:
+        pytester: The pytester fixture.
+
+    Returns:
+        The default configuration.
+    """
+    return Config(
+        report=frozenset(),
+        tolerance=0.0,
+        style=("default",),
+        backend="agg",
+        auto=True,
+        remove_text=False,
+        savefig_kwargs={},
+        report_dir=pytester.path / "figure-report",
+        write_variants=False,
+    )
+
+
 def test_defaults(pytester: pytest.Pytester) -> None:
     """Config resolves sensible defaults with no CLI flags."""
     pytester.makeini("[pytest]")
-    config = pytester.parseconfigure()
-    cfg = resolve_config(config)
-    assert cfg.tolerance == 0.0
-    assert cfg.style == ("default",)
-    assert cfg.backend == "agg"
-    assert cfg.report == frozenset()
-    assert cfg.auto is True
-    assert cfg.remove_text is False
-    assert cfg.savefig_kwargs == {}
+    assert resolve_config(pytester.parseconfigure()) == make_default_config(pytester)
 
 
+@pytest.mark.parametrize("option", ["auto", "remove_text"])
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -39,15 +55,43 @@ def test_defaults(pytester: pytest.Pytester) -> None:
         ("0", False),
     ],
 )
-def test_auto_ini_values(pytester: pytest.Pytester, value: str, expected: bool) -> None:
-    pytester.makeini(f"[pytest]\nsnapshot_matplotlib_auto = {value}\n")
+def test_boolean_ini_values(
+    pytester: pytest.Pytester, option: str, value: str, expected: bool
+) -> None:
+    pytester.makeini(f"[pytest]\nsnapshot_matplotlib_{option} = {value}\n")
     cfg = resolve_config(pytester.parseconfigure())
-    assert cfg.auto is expected
+    assert getattr(cfg, option) is expected
 
 
-def test_auto_ini_invalid_value(pytester: pytest.Pytester) -> None:
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_auto = maybe\n")
-    with pytest.raises(pytest.UsageError, match="Invalid snapshot_matplotlib_auto"):
+@pytest.mark.parametrize(
+    ("line", "match"),
+    [
+        ("snapshot_matplotlib_auto = maybe", "Invalid snapshot_matplotlib_auto"),
+        (
+            "snapshot_matplotlib_tolerance = loose",
+            "Invalid snapshot_matplotlib_tolerance",
+        ),
+        # A negative RMS threshold fails every comparison; name the mistake early.
+        ("snapshot_matplotlib_tolerance = -1", "value '-1'.*non-negative"),
+        # So does a NaN one, for every comparison that is not byte-identical:
+        # NaN compares false with everything, `< 0` included.
+        ("snapshot_matplotlib_tolerance = nan", "value 'nan'.*non-negative"),
+        (
+            "snapshot_matplotlib_remove_text = sometimes",
+            "Invalid snapshot_matplotlib_remove_text",
+        ),
+        (
+            "snapshot_matplotlib_savefig_kwargs = {not json}",
+            "Invalid snapshot_matplotlib_savefig_kwargs JSON",
+        ),
+        ("snapshot_matplotlib_savefig_kwargs = [1, 2, 3]", "must be a JSON object"),
+    ],
+)
+def test_invalid_ini_value_is_a_usage_error(
+    pytester: pytest.Pytester, line: str, match: str
+) -> None:
+    pytester.makeini(f"[pytest]\n{line}\n")
+    with pytest.raises(pytest.UsageError, match=match):
         pytester.parseconfigure()
 
 
@@ -69,34 +113,30 @@ def test_invalid_report_type(pytester: pytest.Pytester) -> None:
         pytester.parseconfigure("--snapshot-matplotlib-report=pdf")
 
 
-def test_invalid_report_type_reports_cleanly(pytester: pytest.Pytester) -> None:
-    """A malformed flag prints a usage error, not an INTERNALERROR traceback."""
-    pytester.makepyfile(test_noop="def test_noop(): pass")
-    result = pytester.runpytest("--snapshot-matplotlib-report=pdf")
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (
+            ["--snapshot-matplotlib-report=pdf"],
+            "*Invalid --snapshot-matplotlib-report type(s)*",
+        ),
+        # `pytest_configure` and the fixture read syrupy's options and session;
+        # without the gate those lookups die as AttributeError tracebacks.
+        (["-p", "no:syrupy"], "*requires the syrupy pytest plugin*"),
+    ],
+)
+def test_usage_error_reports_cleanly(
+    pytester: pytest.Pytester, args: list[str], message: str
+) -> None:
+    """A malformed flag, or `-p no:syrupy`, is a usage error.
 
-    assert result.ret != 0
-    result.stderr.fnmatch_lines(["*Invalid --snapshot-matplotlib-report type(s)*"])
-    assert not any(
-        "INTERNALERROR" in line
-        for line in result.outlines + result.errlines  # ty: ignore[missing-attribute]
-    )
-
-
-def test_disabled_syrupy_is_a_usage_error(pytester: pytest.Pytester) -> None:
-    """`-p no:syrupy` yields a clean usage error, not an INTERNALERROR.
-
-    `pytest_configure` and the fixture read syrupy's options and session;
-    without the gate those lookups die as AttributeError tracebacks.
+    Not an INTERNALERROR traceback, which pytest exits with another status.
     """
     pytester.makepyfile(test_noop="def test_noop(): pass")
-    result = pytester.runpytest("-p", "no:syrupy")
+    result = pytester.runpytest(*args)
 
-    assert result.ret != 0
-    result.stderr.fnmatch_lines(["*requires the syrupy pytest plugin*"])
-    assert not any(
-        "INTERNALERROR" in line
-        for line in result.outlines + result.errlines  # ty: ignore[missing-attribute]
-    )
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([message])
 
 
 def test_ini_tolerance(pytester: pytest.Pytester) -> None:
@@ -106,53 +146,6 @@ def test_ini_tolerance(pytester: pytest.Pytester) -> None:
     assert cfg.tolerance == 5.5
 
 
-def test_ini_tolerance_invalid(pytester: pytest.Pytester) -> None:
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_tolerance = loose\n")
-    with pytest.raises(
-        pytest.UsageError, match="Invalid snapshot_matplotlib_tolerance"
-    ):
-        pytester.parseconfigure()
-
-
-@pytest.mark.parametrize("value", ["-1", "nan"], ids=["negative", "nan"])
-def test_ini_tolerance_rejects_unusable(pytester: pytest.Pytester, value: str) -> None:
-    """A negative or NaN RMS threshold is named as a mistake early.
-
-    The first fails every comparison, the second every one that is not
-    byte-identical: NaN compares false with everything, `< 0` included.
-    """
-    pytester.makeini(f"[pytest]\nsnapshot_matplotlib_tolerance = {value}\n")
-    with pytest.raises(pytest.UsageError, match=f"value '{value}'.*non-negative"):
-        pytester.parseconfigure()
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("true", True),
-        ("yes", True),
-        ("1", True),
-        ("false", False),
-        ("no", False),
-        ("0", False),
-    ],
-)
-def test_remove_text_ini_values(
-    pytester: pytest.Pytester, value: str, expected: bool
-) -> None:
-    pytester.makeini(f"[pytest]\nsnapshot_matplotlib_remove_text = {value}\n")
-    cfg = resolve_config(pytester.parseconfigure())
-    assert cfg.remove_text is expected
-
-
-def test_remove_text_ini_invalid(pytester: pytest.Pytester) -> None:
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_remove_text = sometimes\n")
-    with pytest.raises(
-        pytest.UsageError, match="Invalid snapshot_matplotlib_remove_text"
-    ):
-        pytester.parseconfigure()
-
-
 def test_savefig_kwargs_ini(pytester: pytest.Pytester) -> None:
     pytester.makeini(
         "[pytest]\n"
@@ -160,20 +153,6 @@ def test_savefig_kwargs_ini(pytester: pytest.Pytester) -> None:
     )
     cfg = resolve_config(pytester.parseconfigure())
     assert cfg.savefig_kwargs == {"dpi": 150, "bbox_inches": "tight"}
-
-
-def test_savefig_kwargs_ini_invalid_json(pytester: pytest.Pytester) -> None:
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_savefig_kwargs = {not json}\n")
-    with pytest.raises(
-        pytest.UsageError, match="Invalid snapshot_matplotlib_savefig_kwargs JSON"
-    ):
-        pytester.parseconfigure()
-
-
-def test_savefig_kwargs_ini_not_object(pytester: pytest.Pytester) -> None:
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_savefig_kwargs = [1, 2, 3]\n")
-    with pytest.raises(pytest.UsageError, match="must be a JSON object"):
-        pytester.parseconfigure()
 
 
 def test_auto_whitespace_only_uses_default(pytester: pytest.Pytester) -> None:
@@ -208,13 +187,7 @@ def test_blank_ini_value_uses_default(pytester: pytest.Pytester, option: str) ->
     `snapshot_matplotlib_auto` fell back to the default.
     """
     pytester.makeini(f"[pytest]\n{option} =\n")
-    cfg = resolve_config(pytester.parseconfigure())
-    assert cfg.tolerance == 0.0
-    assert cfg.style == ("default",)
-    assert cfg.backend == "agg"
-    assert cfg.auto is True
-    assert cfg.remove_text is False
-    assert cfg.savefig_kwargs == {}
+    assert resolve_config(pytester.parseconfigure()) == make_default_config(pytester)
 
 
 def test_style_accepts_a_composed_list(pytester: pytest.Pytester) -> None:
@@ -317,6 +290,66 @@ def test_variant_tag_is_empty_without_matplotlib_metadata(
     assert _config.derive_variant_tag() == ""
 
 
+def count_version_lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make matplotlib's version metadata report 9.9.1, counting each lookup.
+
+    Args:
+        monkeypatch: The monkeypatch fixture.
+
+    Returns:
+        The distribution names looked up, in order, as the lookups happen.
+    """
+    lookups: list[str] = []
+
+    def look_up(name: str) -> str:
+        lookups.append(name)
+        return "9.9.1"
+
+    monkeypatch.setattr(_config, "get_distribution_version", look_up)
+    return lookups
+
+
+def test_plain_run_does_not_look_up_the_version(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Configuring a run that pins no variant leaves the metadata unread.
+
+    The lookup takes several milliseconds, which every pytest run of a project
+    with the plugin installed paid at configure time, in every xdist worker
+    too, even a run that never renders a figure. The tag is looked up on first
+    use instead, and only once.
+    """
+    lookups = count_version_lookups(monkeypatch)
+
+    config = pytester.parseconfigure()
+
+    assert lookups == []
+    plugin = config.pluginmanager.get_plugin("syrupy_matplotlib_plugin")
+    assert plugin.config.variant == "mpl-9.9"
+    assert plugin.config.variant == "mpl-9.9"
+    assert lookups == ["matplotlib"]
+
+
+def test_pin_run_looks_up_the_version_once(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pin run looks the tag up as it is configured, and never again.
+
+    It has to, to refuse a run with no tag to pin to; the report header and
+    the pruning of orphaned variants reuse that lookup.
+    """
+    lookups = count_version_lookups(monkeypatch)
+
+    config = pytester.parseconfigure(
+        "--snapshot-update", "--snapshot-matplotlib-pin-variant"
+    )
+
+    assert lookups == ["matplotlib"]
+    plugin = config.pluginmanager.get_plugin("syrupy_matplotlib_plugin")
+    assert plugin.config.variant == "mpl-9.9"
+    assert lookups == ["matplotlib"]
+
+
 def test_pin_without_a_variant_tag_is_an_error(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -341,7 +374,7 @@ def test_pin_with_an_absolute_snapshot_dirname_is_an_error(
     directory does not have; lookup is off there, so a pin run would record
     baselines nothing ever reads.
     """
-    with pytest.raises(pytest.UsageError, match="absolute"):
+    with pytest.raises(pytest.UsageError, match="does not support an absolute"):
         pytester.parseconfigure(
             "--snapshot-update",
             "--snapshot-matplotlib-pin-variant",
@@ -375,4 +408,30 @@ def test_report_dir_rejects_a_custom_snapshot_dirname(
         pytester.parseconfigure(
             "--snapshot-dirname=baselines",
             "--snapshot-matplotlib-report-dir=tests/baselines",
+        )
+
+
+def test_pin_without_update_is_an_error(pytester: pytest.Pytester) -> None:
+    """Pinning is a modifier on `--snapshot-update`, not a mode of its own."""
+    with pytest.raises(pytest.UsageError, match="--snapshot-update"):
+        pytester.parseconfigure("--snapshot-matplotlib-pin-variant")
+
+
+def test_pin_under_xdist_is_an_error(pytester: pytest.Pytester) -> None:
+    """Variant generation is single-process by construction.
+
+    Redundant-variant deletions and their reporting are per-worker
+    bookkeeping that would silently vanish from the controller's summary.
+    The distribution mode and the workers are given separately here: xdist
+    turns `-n` into them only once the configuration is over, see
+    `test_pin_refuses_numprocesses`.
+    """
+    with pytest.raises(pytest.UsageError, match="does not run under pytest-xdist"):
+        pytester.parseconfigure(
+            "--snapshot-update",
+            "--snapshot-matplotlib-pin-variant",
+            "--dist",
+            "load",
+            "--tx",
+            "2*popen",
         )

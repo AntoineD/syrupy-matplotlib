@@ -6,6 +6,7 @@ alongside the HTML so the report works offline and in CI artifact viewers.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -35,10 +36,45 @@ def _compute_sort_key(record: ResultRecord) -> tuple[int, str]:
     return priority, record.test_name
 
 
+def _find_images_on_disk(records: list[ResultRecord], results_dir: Path) -> set[str]:
+    """Return the image paths of *records* that name a file beside the report.
+
+    An xdist worker on another host (`--tx ssh=...`) writes its images on
+    that host: its records name them, but the report, written on the
+    controller, could only link them as broken images. Such a path may be
+    one the controller cannot even check, like a file name too long for its
+    filesystem: it is not found either, rather than cost the run its report.
+
+    Args:
+        records: The records the report shows.
+        results_dir: Directory the report is written to, which the records'
+            relative image paths resolve against.
+
+    Returns:
+        The paths, as the records hold them, of the images found.
+    """
+    # A set first: a byte-identical match names one file as two images.
+    paths = {
+        path
+        for record in records
+        for path in (record.baseline_image, record.diff_image, record.result_image)
+        if path is not None
+    }
+    # Not `Path.is_file`, which before Python 3.14 raises the `stat` errors
+    # other than "not found" (`ENAMETOOLONG`, `EACCES`): `os.path.isfile`
+    # returns `False` for every one, on every version.
+    return {
+        path
+        for path in paths
+        if os.path.isfile(results_dir / path)  # ruff: ignore[os-path-isfile]
+    }
+
+
 def _render(
     template_name: str,
     collector: ResultCollector,
     *,
+    images_dir: Path | None = None,
     records_filter: Callable[[ResultRecord], bool] | None = None,
 ) -> str:
     """Render *template_name* against the collector's summary and records.
@@ -47,6 +83,10 @@ def _render(
         template_name: Jinja template filename in the package's
             ``templates/`` directory.
         collector: Accumulated test results for the session.
+        images_dir: For a template that shows images, the directory the
+            report is written to: only the images found there are linked.
+            Left out for a template that shows none, which spares checking
+            for every image.
         records_filter: Optional predicate; when given, only records for
             which it returns ``True`` are rendered, and the summary is
             recomputed from that subset.
@@ -68,7 +108,12 @@ def _render(
         filtered = [r for r in collector.records if records_filter(r)]
         records = sorted(filtered, key=_compute_sort_key)
         summary = RunSummary.compute(filtered)
-    return template.render(summary=summary, records=records)
+    images_on_disk = (
+        set() if images_dir is None else _find_images_on_disk(records, images_dir)
+    )
+    return template.render(
+        summary=summary, records=records, images_on_disk=images_on_disk
+    )
 
 
 def generate_html_report(
@@ -94,7 +139,12 @@ def generate_html_report(
     results_dir.mkdir(parents=True, exist_ok=True)
     out = results_dir / "report.html"
     out.write_text(
-        _render("report.html.jinja2", collector, records_filter=records_filter),
+        _render(
+            "report.html.jinja2",
+            collector,
+            images_dir=results_dir,
+            records_filter=records_filter,
+        ),
         encoding="utf-8",
     )
 

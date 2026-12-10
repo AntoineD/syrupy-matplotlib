@@ -23,12 +23,10 @@ from typing import TYPE_CHECKING
 from typing import Any
 
 from matplotlib.figure import Figure
-from matplotlib.testing.decorators import remove_ticks_and_titles
 from syrupy.data import SnapshotCollections
 from syrupy.extensions.single_file import SingleFileSnapshotExtension
 from syrupy.extensions.single_file import WriteMode
 
-from ._comparison import remove_stale_diff
 from ._comparison import run_comparison
 from ._config import VARIANT_ROOT_DIRNAME
 from ._config import VARIANT_TAG_PATTERN
@@ -391,6 +389,12 @@ class MplFigureExtension(SingleFileSnapshotExtension):
             )
         fig: Figure = data
         if params.remove_text:
+            # Deferred: `matplotlib.testing.decorators` imports
+            # `matplotlib.testing.compare`, which probes for external
+            # converters as it is imported (see `run_comparison`); only this
+            # option should pay for that.
+            from matplotlib.testing.decorators import remove_ticks_and_titles
+
             remove_ticks_and_titles(fig)
 
         png_bytes = save_figure_to_bytes(
@@ -459,32 +463,6 @@ class MplFigureExtension(SingleFileSnapshotExtension):
                 # module, must not drag another module's tags into it.
                 self._note_variant_dirs(Path(self._mpl_snapshot_dir))
             return unchanged
-
-        # Bytes-equality fast path: deterministic rendering means identical
-        # figures produce identical PNG bytes, so we can short-circuit the
-        # disk I/O + compare_images() for the common green-path case.
-        if (
-            baseline_bytes is not None
-            and test_bytes == baseline_bytes
-            and not self._mpl_keep_match_artifacts
-        ):
-            self._mpl_last_failure_message = None
-            # An earlier comparison of this snapshot in the session (a rerun
-            # plugin) may have failed and left a diff image this match
-            # contradicts. This path never needed an artifact directory, so
-            # it does not start requiring one.
-            collector = self._mpl_collector
-            if collector is not None and collector.results_root is not None:
-                remove_stale_diff(
-                    collector.results_root / self._artifact_subdir(),
-                    stem,
-                    self.file_extension,
-                )
-            self._record(
-                stem,
-                ImageResult(status=ImageMatchStatus.MATCH, tolerance=params.tolerance),
-            )
-            return True
 
         artifact_dir = self._require_artifact_dir()
         result = run_comparison(

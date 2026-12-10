@@ -36,11 +36,11 @@ just install        # uv sync
 ### Coverage and pytester subprocesses
 
 `--runpytest=subprocess` means pytester spawns fresh Python processes that
-don't inherit the parent's coverage tracer. `tests/conftest.py::pytest_configure`
-sets `COVERAGE_PROCESS_START` when the `pytest-cov` plugin is active; the
-`coverage` package's site `.pth` then calls `coverage.process_startup()` in
-each subprocess. Without this, coverage drops to ~49% and you get a
-`module-not-measured` warning.
+don't inherit the parent's coverage tracer. `patch = subprocess` in
+`.coveragerc` makes coverage export its configuration in
+`COVERAGE_PROCESS_CONFIG` when it starts; the `coverage` package's site `.pth`
+then starts measuring in each subprocess. Without this, coverage drops to ~49%
+and you get a `module-not-measured` warning.
 
 ### Workflow for iterating on the plugin itself
 
@@ -55,9 +55,9 @@ just test                     # compare against baselines
 
 ### Data flow through a single test
 
-1. **`_plugin.py`** — registers the `snapshot_matplotlib` fixture and a `Plugin` singleton; on session start clears the previous session's reports and images from `figure-report/`, on session finish either writes reports or prunes empty `figure-report/` subdirs (whichever applies); an xdist worker instead hands its records to the controller, which has merged every worker's by then.
+1. **`_plugin.py`** — registers the `snapshot_matplotlib` fixture and a `Plugin` singleton; on session start clears the previous session's reports and images, and any xdist result fragments a version up to 0.3.0 left, from `figure-report/`, on session finish — from a `trylast` wrapper, so after every plain session-finish hook, xdist's included, failing or not, and before the terminal summary — either writes reports or prunes empty `figure-report/` subdirs (whichever applies); an xdist worker instead hands its records to the controller, which has merged every worker's by the time it writes the reports.
 2. **`_figures.py`** — `save_figure_to_bytes()` serializes the figure to PNG bytes once.
-3. **`_comparison.py`** — `run_comparison()` wraps `matplotlib.testing.compare.compare_images()` and returns an immutable `ImageResult`. Match artifacts are unlinked when no report is requested; the controller prunes empty `figure-report/` subdirs at session end.
+3. **`_comparison.py`** — `run_comparison()` wraps `matplotlib.testing.compare.compare_images()` and returns an immutable `ImageResult`. A render byte-identical to its baseline skips it — and its import, which probes for external converters — and is written once, naming one file as both result and baseline. Match artifacts are unlinked when no report is requested; the controller prunes empty `figure-report/` subdirs at session end.
 4. **`_reporting.py`** — collects `ResultRecord` objects; `_json_report.py` / `_html_report.py` consume them at session end.
 
 ### Key modules
@@ -65,15 +65,15 @@ just test                     # compare against baselines
 | Module | Responsibility |
 |---|---|
 | `_types.py` | `ImageMatchStatus`, frozen `ImageResult`, `is_passing()` |
-| `_config.py` | `Config` frozen dataclass; `resolve_config()` merges CLI + INI |
+| `_config.py` | `Config` frozen dataclass; `resolve_config()` merges CLI + INI; `Config.variant` looks the variant tag up on first read (only a pin run does it at configure time) |
 | `_params.py` | `SnapshotParams` per-assertion; `merge()` applies per-call overrides |
 | `_determinism.py` | `deterministic_context()` CM — calls `matplotlib.testing` helpers, manages `SOURCE_DATE_EPOCH` |
 | `_figures.py` | `save_figure_to_bytes()` (PNG via in-memory `BytesIO`) |
-| `_comparison.py` | `run_comparison()` — writes baseline + actual to disk for `compare_images`, unlinks on match when not kept |
+| `_comparison.py` | `run_comparison()` — writes baseline + actual to disk for `compare_images` (imported on first use), a single file for byte-identical ones; unlinks on match when not kept |
 | `_extension.py` | `MplFigureExtension` (syrupy `SingleFileSnapshotExtension`); `serialize`, `matches`, `_record` |
 | `_assertion.py` | `MplSnapshotAssertion` — accepts mpl kwargs on `__call__`, stamps state on extension before `matches()` |
 | `_fixture.py` | `snapshot_matplotlib` fixture; deterministic context + auto-discover/auto-assert/auto-close of figures |
-| `_xdist.py` | Workers publish their records in xdist's `config.workeroutput`; `XdistCoordinator` merges them on the controller as each worker goes down, and warns at session finish about workers that died without publishing |
+| `_xdist.py` | Workers publish their records in xdist's `config.workeroutput`, tagged with their format (`_RECORD_FORMAT`, bumped with any change to what a record holds — a `ResultRecord` field, an `ImageMatchStatus`); `XdistCoordinator` merges every worker's on the controller when `Plugin` asks, once xdist has shut the workers down, setting aside those in another format, and describes, for a line of the terminal summary, every worker whose records never arrived (died, or finished without them) or could not be read — as long as some worker handed over a record |
 | `_plugin.py` | Hook registration, `Plugin` class, terminal summary, report generation, `figure-report/` housekeeping. The entry-point module: pytest imports it at every startup, so it must stay free of matplotlib/syrupy imports — which is why pure helpers live here rather than in a module that would drag those in |
 | `_reporting.py` | `ResultRecord`, `RunSummary`, `ResultCollector` (xdist-aware) |
 
@@ -104,7 +104,7 @@ Variants are handled *around* syrupy, not through it, and this is load-bearing. 
 - `read_snapshot_data_from_location` substitutes the variant's bytes;
 - `_decide_variant_write` writes the variant file itself and returns `True` (a `False` return would make syrupy write, at the canonical path, and report every pinned figure as a failure);
 - `VARIANT_ROOT_DIRNAME` (`_config.py`) keeps variants out of `__snapshots__/` entirely, since a variant for another environment is unused there by definition;
-- `_plugin._prune_orphaned_variants` replaces syrupy's unused-snapshot cleanup for variants, deleting those with no canonical baseline left. It runs only on a clean pin run — a failed one may be failing *because* a canonical baseline went missing — that left no test out (`-k`, `-m`, `--deselect`, `--lf`, a node id argument), and only over the modules the run collected whose every item ran its call phase and passed it (tracked from `pytest_runtest_logreport`; a module with a skipped, xfailed or xpassed item is left alone): a test that did not run cannot fail over its missing canonical baseline. It is skipped under syrupy's `--snapshot-no-cleanup` and `--snapshot-disable-unused`.
+- `_plugin._prune_orphaned_variants` replaces syrupy's unused-snapshot cleanup for variants, deleting those with no canonical baseline left. It runs only on a clean pin run — a failed one may be failing *because* a canonical baseline went missing, and one in which another `pytest_sessionfinish` implementation raised ends in a traceback without the terminal summary that lists the deletions — that left no test out (`-k`, `-m`, `--deselect`, `--lf`, a node id argument), and only over the modules the run collected whose every item ran its call phase and passed it (tracked from `pytest_runtest_logreport`; a module with a skipped, xfailed or xpassed item is left alone): a test that did not run cannot fail over its missing canonical baseline. It is skipped under syrupy's `--snapshot-no-cleanup` and `--snapshot-disable-unused`.
 
 `MplFigureExtension.discover_snapshots` drops anything below the module directory, which is where variants used to live.
 

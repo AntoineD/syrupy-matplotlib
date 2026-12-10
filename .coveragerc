@@ -1,7 +1,7 @@
 [run]
 parallel = true
 plugins = covdefaults
-data_file = ${PWD}/.coverage
+patch = subprocess
 source_pkgs =
     syrupy_matplotlib
 omit =

@@ -249,7 +249,10 @@ runs write no report.
 With `--snapshot-matplotlib-report=...`, every comparison's actual and
 baseline images are kept so the report can show pass cards as well, and
 the chosen `report.html` / `report-basic.html` / `results.json` files
-are written alongside (overriding the failed-only default).
+are written alongside (overriding the failed-only default). A render
+byte-identical to its baseline is kept once, as `<stem>.png`: the report
+shows it as both images, and `results.json` names it as both
+`result_image` and `baseline_image`.
 
 > **Note:** Combining a report flag with `--snapshot-update` writes the
 > report but **no images** — update mode regenerates baselines instead of
@@ -399,9 +402,9 @@ the next section.
 
 A snapshot can carry an extra baseline for the environment that renders it
 differently, and only for the figures that actually differ there. The typical
-case is a CI matrix: matplotlib 3.11 requires Python >= 3.11, so the Python
-3.10 job resolves matplotlib 3.10 and every comparison fails on the text
-hinting change described above.
+case is a CI matrix with a job that keeps an older matplotlib — a
+minimum-versions job pinned to matplotlib 3.10, say — where every comparison
+fails on the text hinting change described above.
 
 ```text
 tests/
@@ -507,18 +510,26 @@ marker), or review the other snapshot changes before committing.
 
 Works with `pytest-xdist` (`-n auto`). Each worker hands its comparison
 results to the controller through xdist when it finishes, and the controller
-merges them before generating reports. A worker that dies first — a crash,
-out of memory, a timeout — takes its results with it; the plugin warns about
-each such worker instead of reporting a short count silently. Syrupy's own
-unused-snapshot detection is limited under xdist with `--snapshot-update`,
-and the stale-variant warning stays in the workers — regenerate baselines
-without xdist when possible.
+merges them before generating reports — after Ctrl-C too, for the workers
+that finish as the run stops. A worker that dies first — a crash, out of
+memory, a timeout — takes its results with it; a line under the image counts
+names every such worker, along with any that finished without handing its
+results over or whose results could not be read (a worker host running a
+version of syrupy-matplotlib that records them differently, say), instead of
+the summary reporting a short count silently. The line waits for a worker to
+hand over at least one comparison, so a suite that compares no figure hears
+nothing of a worker that crashed. Syrupy's own unused-snapshot
+detection is limited under xdist with `--snapshot-update`, and the
+stale-variant warning stays in the workers — regenerate baselines without
+xdist when possible.
 
 The comparison images are written by the workers into a single
 `figure-report/` directory, so the reports assume a **shared (or local)
 filesystem** — the common single-host `-n auto` case. Distributed runs that
 place workers on separate filesystems (e.g. `--tx ssh=...`) still count those
-workers' comparisons, but their images stay on the worker hosts.
+workers' comparisons, but their images stay on the worker hosts, in their own
+report directories, and the HTML report gives the path of each instead of
+showing it.
 
 ## Custom fixture wrappers
 

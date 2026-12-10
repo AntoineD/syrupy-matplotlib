@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -56,6 +57,12 @@ AUTO_STATE_KEY: pytest.StashKey[
 #: Top-level files the report generators write. Cleared at session start so a
 #: fixed suite's green run cannot leave the previous run's report standing.
 _REPORT_FILENAMES = ("report.html", "report-basic.html", "results.json", "styles.css")
+
+#: Name of an xdist result fragment, which each worker wrote to the report
+#: directory up to 0.3.0 — `_results-<session uid>-<worker id>.json`, by way
+#: of a `.tmp` sibling renamed into place. Nothing writes them any more, but
+#: a session that died before merging them left them behind.
+_LEGACY_FRAGMENT_NAME = re.compile(r"_results-[0-9a-f]{32}-.+\.json(\.tmp)?")
 
 
 @pytest.fixture
@@ -212,8 +219,9 @@ def pytest_configure(config: pytest.Config) -> None:
     _warn_if_png_ignored(config)
 
     if is_xdist and not is_xdist_worker:
+        plugin.xdist_coordinator = _xdist.XdistCoordinator(plugin.collector)
         config.pluginmanager.register(
-            _xdist.XdistCoordinator(plugin.collector), name="syrupy_matplotlib_xdist"
+            plugin.xdist_coordinator, name="syrupy_matplotlib_xdist"
         )
 
 
@@ -249,6 +257,7 @@ def _print_comparison_summary(
     *,
     verbose: bool,
     deleted_variants: list[str] | None = None,
+    lost_workers: str | None = None,
 ) -> None:
     """Write the image counts block to the pytest terminal.
 
@@ -261,6 +270,8 @@ def _print_comparison_summary(
         verbose: When ``True``, list the node ids under each bucket.
         deleted_variants: Snapshots whose variant baseline was removed as
             redundant, or ``None`` when none were.
+        lost_workers: The sentence naming the xdist workers whose records
+            are missing from *records*, or ``None`` to name none.
     """
     deleted = deleted_variants or []
     ok_images: list[str] = []
@@ -278,7 +289,9 @@ def _print_comparison_summary(
             case _:
                 failed_images.append(r.test_name)
 
-    if not (ok_images or created_images or failed_images or deleted):
+    # Lost workers alone still print the counts: they are what the sentence
+    # says is short.
+    if not (ok_images or created_images or failed_images or deleted or lost_workers):
         return
 
     terminalreporter.write_sep("=", "snapshot-matplotlib")
@@ -298,6 +311,13 @@ def _print_comparison_summary(
         _write_bucket(terminalreporter, "Created images", created_images)
         _write_bucket(terminalreporter, "Failed images", failed_images)
         _write_bucket(terminalreporter, "Deleted variant images", deleted)
+
+    if lost_workers:
+        # A line of the summary rather than a warning: raised from session
+        # finish, a warning turned into an error by `-W error` or
+        # `filterwarnings = error` ended the run in a traceback, without the
+        # rest of the summary.
+        terminalreporter.write_line(lost_workers)
 
 
 def _format_category_line(
@@ -399,6 +419,10 @@ class Plugin:
     collector: ResultCollector
     """Accumulates comparison outcomes across the session."""
 
+    xdist_coordinator: _xdist.XdistCoordinator | None
+    """Gathers the workers' records into `collector` on the xdist controller;
+    `None` everywhere else."""
+
     _is_xdist_worker: bool
     """`True` when running as an xdist worker."""
 
@@ -434,6 +458,7 @@ class Plugin:
         self.rootpath = rootpath
         self.update_snapshots = update_snapshots
         self.collector = ResultCollector(results_root=diff_dir)
+        self.xdist_coordinator = None
         self._is_xdist_worker = is_xdist_worker
         self._pruned_variants = []
         self._has_deselected = False
@@ -444,8 +469,10 @@ class Plugin:
 
         Called from fixture setup rather than `pytest_configure` so the
         entry-point module never imports the matplotlib-heavy extension at
-        startup. Idempotent — every fixture instance re-stamps the same
-        session values.
+        startup. The first call is also what looks the variant tag up
+        (`Config.variant`), so a run that pins no variant and never requests
+        the fixture never reads matplotlib's version metadata. Idempotent —
+        every fixture instance re-stamps the same session values.
         """
         from ._extension import MplFigureExtension
 
@@ -560,23 +587,39 @@ class Plugin:
             self.diff_dir, str(session.config.option.snapshot_dirname)
         )
 
+    @pytest.hookimpl(wrapper=True, trylast=True)
     def pytest_sessionfinish(
         self,
         session: pytest.Session,
         exitstatus: int,
-    ) -> None:
+    ) -> Generator[None, None, None]:
         """Write the configured reports, or hand a worker's records over.
 
-        On the xdist controller the collector already holds every worker's
-        records: `_xdist.XdistCoordinator` merges them as each worker goes
-        down, before the session finishes.
+        A `trylast` wrapper: its code past the `yield` runs after every plain
+        implementation, whatever their `tryfirst` or `trylast` — an order
+        pluggy guarantees, unlike the order in which the plugins were
+        registered, which is all a plain implementation could go by. It also
+        runs before the code past the `yield` of every other wrapper, pytest's
+        terminal reporter and xdist among them, but for a `trylast` one
+        registered after this plugin, such as one in a conftest loaded during
+        collection.
 
-        Skipped for a session that runs no test (``--collect-only``,
-        ``--fixtures``, ``--fixtures-per-test``, ``--setup-plan``,
-        ``--cache-show``) — no comparisons ran, and an empty report would
-        overwrite what the previous real run wrote. A worker still hands its
-        records over then, empty as they are: the controller takes a worker
-        that published nothing for one that died.
+        On the xdist controller, the records of every worker are merged here
+        (`_xdist.XdistCoordinator`): after xdist's own session finish, a
+        plain implementation, has waited for the workers to exit — the
+        records of a worker an interrupted run never reported down arrive
+        only then — and ahead of the reports and of the terminal summary,
+        which pytest's terminal reporter writes past its wrapper's `yield`.
+        On a worker, xdist's wrapper ships `config.workeroutput` past its own
+        `yield`, so the records published here still go with it.
+
+        A wrapped implementation that raises does not cancel any of this:
+        one plugin's failure must not cost the run the records of a worker,
+        or the reports. It does cancel the deletion of orphaned variants
+        (`_prune_orphaned_variants`), which takes a clean run: this one ends
+        in a traceback, without the terminal summary that would list them.
+        The exception then goes on as it came, and is the one pytest
+        reports, even should this work fail too.
 
         Args:
             session: The current pytest session.
@@ -584,12 +627,79 @@ class Plugin:
                 orphaned variants only when it is zero, when the run left
                 out no test of the modules it collected, and when the user
                 did not turn syrupy's cleanup of unused snapshots off.
+
+        Returns:
+            The result of the wrapped `pytest_sessionfinish` implementations.
+
+        Yields:
+            Control to the wrapped implementations, which run first.
+        """
+        try:
+            result = yield
+        except BaseException:
+            with contextlib.suppress(Exception):
+                self._finish_session(session, clean=False)
+            raise
+        self._finish_session(session, clean=exitstatus == 0)
+        return result
+
+    def pytest_terminal_summary(
+        self,
+        terminalreporter: Any,
+        exitstatus: int,
+        config: pytest.Config,
+    ) -> None:
+        """Print an image counts summary at the end of the run.
+
+        Runs only on the xdist controller (or in non-xdist mode), where it
+        also prints the sentence `_xdist.XdistCoordinator.describe_lost_workers`
+        returns, naming the workers whose comparisons the counts miss. With
+        ``-v`` (or higher verbosity), each bucket is expanded to list the
+        pytest node ids that landed in it.
+
+        Args:
+            terminalreporter: Pytest's terminal reporter.
+            exitstatus: Session exit code (unused).
+            config: The pytest `Config` object.
+        """
+        if self._is_xdist_worker:
+            return
+        _print_comparison_summary(
+            terminalreporter,
+            self.collector.records,
+            verbose=int(config.option.verbose) >= 1,
+            deleted_variants=self.collector.deleted_variants,
+            lost_workers=(
+                None
+                if self.xdist_coordinator is None
+                else self.xdist_coordinator.describe_lost_workers()
+            ),
+        )
+        self._report_pruned_variants(terminalreporter)
+        self._warn_about_stale_variants(terminalreporter)
+
+    def _finish_session(self, session: pytest.Session, *, clean: bool) -> None:
+        """Write the configured reports, or hand a worker's records over.
+
+        Skipped for a session that runs no test (``--collect-only``,
+        ``--fixtures``, ``--fixtures-per-test``, ``--setup-plan``,
+        ``--cache-show``) — no comparisons ran, and an empty report would
+        overwrite what the previous real run wrote. A worker still hands its
+        records over then, empty as they are.
+
+        Args:
+            session: The current pytest session.
+            clean: Whether the session exits with status zero and every other
+                `pytest_sessionfinish` implementation returned; a
+                variant-writing run prunes orphaned variants only then.
         """
         if self._is_xdist_worker:
             _xdist.publish_worker_results(session.config, self.collector)
             return
         if _runs_no_test(session.config):
             return
+        if self.xdist_coordinator is not None:
+            self.xdist_coordinator.merge_pending_records()
 
         # Only a clean variant-writing run prunes: a failed one may be failing
         # *because* a canonical baseline went missing, and deleting the variant
@@ -602,7 +712,7 @@ class Plugin:
         # honors the options that turn that one off.
         if (
             self.config.write_variants
-            and exitstatus == 0
+            and clean
             and not self._has_deselected
             and not _narrows_modules(session.config)
             and not _disables_cleanup(session.config)
@@ -619,34 +729,6 @@ class Plugin:
             _remove_empty_subtree(
                 self.diff_dir, str(session.config.option.snapshot_dirname)
             )
-
-    def pytest_terminal_summary(
-        self,
-        terminalreporter: Any,
-        exitstatus: int,
-        config: pytest.Config,
-    ) -> None:
-        """Print an image counts summary at the end of the run.
-
-        Runs only on the xdist controller (or in non-xdist mode). With
-        ``-v`` (or higher verbosity), each bucket is expanded to list the
-        pytest node ids that landed in it.
-
-        Args:
-            terminalreporter: Pytest's terminal reporter.
-            exitstatus: Session exit code (unused).
-            config: The pytest `Config` object.
-        """
-        if self._is_xdist_worker:
-            return
-        _print_comparison_summary(
-            terminalreporter,
-            self.collector.records,
-            verbose=int(config.option.verbose) >= 1,
-            deleted_variants=self.collector.deleted_variants,
-        )
-        self._report_pruned_variants(terminalreporter)
-        self._warn_about_stale_variants(terminalreporter)
 
     def _report_pruned_variants(self, terminalreporter: Any) -> None:
         """List the orphaned variant baselines this run deleted.
@@ -864,6 +946,10 @@ def _clear_previous_artifacts(diff_dir: Path, snapshot_dirname: str) -> None:
     The directories that hold baselines are left alone, see
     `_walk_owned_dirs`.
 
+    The xdist result fragments an older version left behind go too
+    (`_LEGACY_FRAGMENT_NAME`): nothing else deletes them now, and they would
+    keep `figure-report/` from ever being pruned as empty.
+
     Args:
         diff_dir: The artifact directory to clear.
         snapshot_dirname: Syrupy's `--snapshot-dirname`.
@@ -871,6 +957,10 @@ def _clear_previous_artifacts(diff_dir: Path, snapshot_dirname: str) -> None:
     for name in _REPORT_FILENAMES:
         with contextlib.suppress(OSError):
             (diff_dir / name).unlink(missing_ok=True)
+    for fragment in diff_dir.glob("_results-*"):
+        if _LEGACY_FRAGMENT_NAME.fullmatch(fragment.name):
+            with contextlib.suppress(OSError):
+                fragment.unlink()
     # Hardcoded rather than read off `MplFigureExtension.file_extension`:
     # this module must not import the matplotlib-heavy extension.
     for directory, filenames in _walk_owned_dirs(diff_dir, snapshot_dirname):

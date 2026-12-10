@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from syrupy_matplotlib._config import Config
-from syrupy_matplotlib._config import resolve_config
 from syrupy_matplotlib._params import SnapshotParams
 
 
@@ -26,18 +25,18 @@ def _cfg(
         remove_text=remove_text,
         savefig_kwargs=savefig_kwargs if savefig_kwargs is not None else {},
         report_dir=Path("figure-report"),
-        variant="",
         write_variants=False,
     )
 
 
 def test_from_config_defaults() -> None:
-    params = SnapshotParams.from_config(_cfg())
-    assert params.tolerance == 2.0
-    assert params.style == ("classic",)
-    assert params.backend == "agg"
-    assert params.remove_text is False
-    assert params.savefig_kwargs == {}
+    assert SnapshotParams.from_config(_cfg()) == SnapshotParams(
+        tolerance=2.0,
+        style=("classic",),
+        backend="agg",
+        remove_text=False,
+        savefig_kwargs={},
+    )
 
 
 def test_merge_overrides() -> None:
@@ -72,14 +71,6 @@ def test_merge_savefig_kwargs_replaces() -> None:
     base = SnapshotParams.from_config(_cfg())
     merged = base.merge(savefig_kwargs={"dpi": 200})
     assert merged.savefig_kwargs == {"dpi": 200}
-
-
-def test_resolve_config_defaults(pytester: pytest.Pytester) -> None:
-    pytester.makeini("[pytest]")
-    config = pytester.parseconfigure()
-    cfg = resolve_config(config)
-    params = SnapshotParams.from_config(cfg)
-    assert params.tolerance == 0.0
 
 
 def test_from_config_propagates_remove_text_and_savefig() -> None:

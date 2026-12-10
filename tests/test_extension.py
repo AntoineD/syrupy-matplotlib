@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 from typing import Any
 
-import matplotlib.pyplot as plt
 import pytest
 from syrupy.location import PyTestLocation
 
@@ -13,6 +14,9 @@ from syrupy_matplotlib._extension import MplFigureExtension
 from syrupy_matplotlib._extension import _coerce_bytes
 from syrupy_matplotlib._params import SnapshotParams
 from syrupy_matplotlib._reporting import ResultCollector
+
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
 
 
 def _params() -> SnapshotParams:
@@ -45,32 +49,16 @@ def test_serialize_requires_figure() -> None:
         ext.serialize([1, 2, 3])
 
 
-def test_serialize_returns_png_bytes() -> None:
+def test_serialize_returns_png_bytes(fig: Figure) -> None:
     ext = _fresh_extension()
-    fig, ax = plt.subplots()
-    ax.plot([1, 2, 3])
-    try:
-        out = ext.serialize(fig)
-    finally:
-        plt.close(fig)
-    assert out.startswith(b"\x89PNG")
+    assert ext.serialize(fig).startswith(b"\x89PNG")
 
 
-def test_serialize_remove_text_strips_title() -> None:
-    params = SnapshotParams(
-        tolerance=2.0,
-        style=("classic",),
-        backend="agg",
-        remove_text=True,
-    )
-    ext = _fresh_extension(params=params)
-    fig, ax = plt.subplots()
+def test_serialize_remove_text_strips_title(fig: Figure) -> None:
+    ext = _fresh_extension(params=replace(_params(), remove_text=True))
+    ax = fig.axes[0]
     ax.set_title("remove me")
-    ax.plot([1, 2])
-    try:
-        ext.serialize(fig)
-    finally:
-        plt.close(fig)
+    ext.serialize(fig)
     assert ax.get_title() == ""
 
 
@@ -90,38 +78,23 @@ def test_matches_update_snapshots_equal_records_match() -> None:
     assert coll.records[0].passed is True
 
 
-def test_serialize_update_snapshots_records_generated() -> None:
+def test_serialize_update_snapshots_records_generated(fig: Figure) -> None:
     """`serialize()` is the single source of GENERATED records in update mode."""
     coll = ResultCollector()
     ext = _fresh_extension(update_snapshots=True, collector=coll)
-    fig, ax = plt.subplots()
-    ax.plot([1, 2, 3])
-    try:
-        ext.serialize(fig)
-    finally:
-        plt.close(fig)
+    ext.serialize(fig)
     assert len(coll.records) == 1
     assert coll.records[0].passed is True
     assert coll.records[0].image_status == "generated"
 
 
-def test_serialize_update_failure_records_nothing() -> None:
+def test_serialize_update_failure_records_nothing(fig: Figure) -> None:
     """A savefig error in update mode must not leave a GENERATED record."""
     coll = ResultCollector()
-    params = SnapshotParams(
-        tolerance=2.0,
-        style=("classic",),
-        backend="agg",
-        remove_text=False,
-        savefig_kwargs={"format": "pdf"},
-    )
+    params = replace(_params(), savefig_kwargs={"format": "pdf"})
     ext = _fresh_extension(params=params, update_snapshots=True, collector=coll)
-    fig = plt.figure()
-    try:
-        with pytest.raises(ValueError, match="must not set 'format'"):
-            ext.serialize(fig)
-    finally:
-        plt.close(fig)
+    with pytest.raises(ValueError, match="must not set 'format'"):
+        ext.serialize(fig)
     assert coll.records == []
 
 
@@ -140,22 +113,15 @@ def test_matches_update_snapshots_diff_returns_false() -> None:
 def test_record_no_op_without_collector() -> None:
     """`_record` returns early when no collector is stamped."""
     ext = _fresh_extension(update_snapshots=True)
-    ext._mpl_collector = None
     # update_snapshots + no collector: byte-equality path still runs.
     assert ext.matches(serialized_data=b"x", snapshot_data=b"x") is True
 
 
-def test_serialize_update_no_collector_no_record() -> None:
+def test_serialize_update_no_collector_no_record(fig: Figure) -> None:
     """`serialize()` in update mode is a no-op for the collector when not stamped."""
     ext = _fresh_extension(update_snapshots=True, collector=None)
-    fig, ax = plt.subplots()
-    ax.plot([1, 2, 3])
-    try:
-        # Should not raise even though `_record` runs without a collector.
-        out = ext.serialize(fig)
-    finally:
-        plt.close(fig)
-    assert out.startswith(b"\x89PNG")
+    # Should not raise even though `_record` runs without a collector.
+    assert ext.serialize(fig).startswith(b"\x89PNG")
 
 
 def test_matches_bytes_equal_fast_path_no_filesystem_io(tmp_path: Path) -> None:
@@ -180,7 +146,9 @@ def test_matches_bytes_equal_fast_path_no_filesystem_io(tmp_path: Path) -> None:
     assert record.diff_image is None
 
 
-def test_matches_bytes_equal_fast_path_removes_a_stale_diff(tmp_path: Path) -> None:
+def test_matches_bytes_equal_fast_path_removes_a_stale_diff(
+    tmp_path: Path, fig: Figure
+) -> None:
     """A byte-identical match deletes the diff image of an earlier mismatch.
 
     A rerun plugin compares the same snapshot again in the same session: the
@@ -191,14 +159,9 @@ def test_matches_bytes_equal_fast_path_removes_a_stale_diff(tmp_path: Path) -> N
     ext._mpl_keep_match_artifacts = False
     ext._mpl_test_filepath = str(tmp_path / "test_it.py")
     ext._mpl_rootpath = tmp_path
-    fig, ax = plt.subplots()
-    ax.plot([1, 2, 3])
-    try:
-        png = ext.serialize(fig)
-        ax.plot([3, 2, 1])
-        other_png = ext.serialize(fig)
-    finally:
-        plt.close(fig)
+    png = ext.serialize(fig)
+    fig.axes[0].plot([3, 2, 1])
+    other_png = ext.serialize(fig)
     assert ext.matches(serialized_data=png, snapshot_data=other_png) is False
     (diff,) = (tmp_path / "figure-report").rglob("*-diff.png")
 
@@ -216,15 +179,9 @@ def test_matches_bytes_equal_with_keep_artifacts_falls_through(tmp_path: Path) -
     ext._mpl_test_filepath = str(tmp_path / "test_it.py")
     ext._mpl_rootpath = tmp_path
 
-    # Use real PNG bytes so compare_images() can decode them.
-    fig, ax = plt.subplots()
-    ax.plot([1, 2, 3])
-    try:
-        png = ext.serialize(fig)
-    finally:
-        plt.close(fig)
-
-    assert ext.matches(serialized_data=png, snapshot_data=png) is True
+    # Identical bytes are never decoded, so they need not be a real PNG.
+    same = b"\x89PNG identical bytes"
+    assert ext.matches(serialized_data=same, snapshot_data=same) is True
     assert results_root.exists()
     record = coll.records[0]
     assert record.image_status == "match"

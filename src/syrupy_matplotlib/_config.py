@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from dataclasses import field
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as get_distribution_version
 from math import isnan
@@ -185,7 +186,8 @@ def _parse_bool(value: str, option: str) -> bool:
 class Config:
     """All plugin settings resolved from CLI flags and INI options.
 
-    Created once in `pytest_configure`; never mutated afterwards.
+    Created once in `pytest_configure`; never mutated afterwards, but for the
+    variant tag (`variant`), which is looked up on first use and kept.
     """
 
     report: frozenset[str]
@@ -217,13 +219,36 @@ class Config:
     Owned by the plugin: its reports and `*.png` files are cleared at the
     start of every session."""
 
-    variant: str
-    """Baseline-variant tag for this environment, or an empty string when
-    matplotlib's version metadata is unavailable (variant lookup off)."""
-
     write_variants: bool
     """`True` when this run writes variant baselines instead of canonical
     ones, i.e. `--snapshot-update --snapshot-matplotlib-pin-variant`."""
+
+    _variant: str | None = field(default=None, repr=False, compare=False)
+    """The variant tag once looked up, `None` until then. A variant-writing
+    run passes it in, having had to look it up to validate the run; any
+    other run leaves it to `variant`."""
+
+    @property
+    def variant(self) -> str:
+        """The baseline-variant tag for this environment, looked up on first read.
+
+        Reading matplotlib's version metadata takes several milliseconds.
+        Made at configure time, the lookup would cost every pytest run of a
+        project with the plugin installed, and every xdist worker, although
+        only a run that reads a baseline or writes variants needs the tag. It
+        is made once, then kept.
+
+        Returns:
+            The tag, or an empty string when matplotlib's version metadata is
+            unavailable (variant lookup off).
+        """
+        tag = self._variant
+        if tag is None:
+            tag = derive_variant_tag()
+            # The one write to a frozen `Config`, and one no reader can
+            # observe: it caches what `resolve_config` could have looked up.
+            object.__setattr__(self, "_variant", tag)
+        return tag
 
 
 def resolve_config(config: pytest.Config) -> Config:
@@ -324,30 +349,33 @@ def resolve_config(config: pytest.Config) -> Config:
         remove_text=remove_text,
         savefig_kwargs=savefig_kwargs,
         report_dir=_resolve_report_dir(config),
-        variant=variant,
         write_variants=write_variants,
+        _variant=variant,
     )
 
 
-def _resolve_variant(config: pytest.Config) -> tuple[str, bool]:
-    """Resolve the variant tag and whether this run writes variant baselines.
+def _resolve_variant(config: pytest.Config) -> tuple[str | None, bool]:
+    """Resolve whether this run writes variant baselines, and its tag if so.
+
+    Only a variant-writing run looks the tag up here, since it must refuse
+    to run without one; any other run leaves the lookup to `Config.variant`,
+    which makes it on first use.
 
     Args:
         config: The pytest `Config` object.
 
     Returns:
-        The `(tag, write_variants)` pair. The tag is empty when matplotlib's
-        version metadata is unavailable.
+        The `(tag, write_variants)` pair. The tag is `None`, not looked up
+        yet, when this run does not write variants.
 
     Raises:
         ValueError: If `--snapshot-matplotlib-pin-variant` is given without
             `--snapshot-update`, under pytest-xdist, with an absolute
             `--snapshot-dirname`, or with no tag to pin to.
     """
-    variant = derive_variant_tag()
     pin = bool(config.getoption("--snapshot-matplotlib-pin-variant", default=False))
     if not pin:
-        return variant, False
+        return None, False
     # `update_snapshots` is syrupy's option; `pytest_configure` has already
     # refused to run without the syrupy plugin, so it is always present here.
     if not config.option.update_snapshots:
@@ -376,6 +404,7 @@ def _resolve_variant(config: pytest.Config) -> tuple[str, bool]:
             f"{VARIANT_ROOT_DIRNAME}/ beside the test files."
         )
         raise ValueError(msg)
+    variant = derive_variant_tag()
     if not variant:
         msg = (
             "--snapshot-matplotlib-pin-variant needs matplotlib's version "

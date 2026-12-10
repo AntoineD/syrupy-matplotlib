@@ -3,42 +3,32 @@
 from __future__ import annotations
 
 import gc
-from unittest.mock import MagicMock
 
 import matplotlib.pyplot as plt
 import pytest
+from syrupy.location import PyTestLocation
+from syrupy.session import SnapshotSession
 
 from syrupy_matplotlib._assertion import MplSnapshotAssertion
 from syrupy_matplotlib._extension import MplFigureExtension
+from syrupy_matplotlib._fixture import _describe_failure
 from syrupy_matplotlib._params import SnapshotParams
 
 
-def _make_assertion(pytester: pytest.Pytester) -> MplSnapshotAssertion:
-    # Spin up a lightweight session via pytester so syrupy's SnapshotSession
-    # is real.
-    from syrupy.location import PyTestLocation
-    from syrupy.session import SnapshotSession
+@pytest.fixture
+def snap(request: pytest.FixtureRequest) -> MplSnapshotAssertion:
+    """Return an assertion located at the running test, at tolerance 2.
 
-    pytester.makepyfile(test_dummy="def test_it(): pass")
-    config = pytester.parseconfigure()
-    session = MagicMock(spec=[])
-    session.config = config
-    session.config.option.warn_unused_snapshots = False
-    session.config.option.update_snapshots = False
-    syrupy_session = SnapshotSession(pytest_session=session)
+    Args:
+        request: The request fixture.
 
-    item = MagicMock()
-    item.name = "test_it"
-    item.path = pytester.path / "test_dummy.py"
-    item.obj = lambda: None
-    item.obj.__module__ = "test_dummy"
-    item.obj.__name__ = "test_it"
-    item.nodeid = "test_dummy.py::test_it"
-
+    Returns:
+        The assertion.
+    """
     return MplSnapshotAssertion(
-        session=syrupy_session,
+        session=SnapshotSession(pytest_session=request.session),
         extension_class=MplFigureExtension,
-        test_location=PyTestLocation(item),
+        test_location=PyTestLocation(request.node),
         update_snapshots=False,
         mpl_params=SnapshotParams(
             tolerance=2.0,
@@ -59,28 +49,24 @@ def _make_assertion(pytester: pytest.Pytester) -> MplSnapshotAssertion:
     ],
     ids=["matcher", "exclude", "include", "extension_class"],
 )
-def test_call_forwards_syrupy_kwargs(pytester: pytest.Pytester, kwargs: dict) -> None:
+def test_call_forwards_syrupy_kwargs(snap: MplSnapshotAssertion, kwargs: dict) -> None:
     """Each syrupy-native kwarg passes straight through to the parent."""
-    snap = _make_assertion(pytester)
     assert snap(**kwargs) is snap
 
 
-def test_call_rejects_diff(pytester: pytest.Pytester) -> None:
+def test_call_rejects_diff(snap: MplSnapshotAssertion) -> None:
     """Syrupy's `diff` turns the image into a text diff, which cannot compare."""
-    snap = _make_assertion(pytester)
-
     with pytest.raises(TypeError, match="image snapshots do not support `diff`"):
         snap(diff=0)
 
 
-def test_call_stores_mpl_overrides(pytester: pytest.Pytester) -> None:
-    snap = _make_assertion(pytester)
+def test_call_stores_mpl_overrides(snap: MplSnapshotAssertion) -> None:
     snap(tolerance=10.0, remove_text=True)
     assert snap._mpl_params.tolerance == 10.0
     assert snap._mpl_params.remove_text is True
 
 
-def test_call_override_reverts_after_post_assert(pytester: pytest.Pytester) -> None:
+def test_call_override_reverts_after_post_assert(snap: MplSnapshotAssertion) -> None:
     """A per-call override is undone by syrupy's post-assert cleanup.
 
     `__call__` stashes the override on `self` and registers a revert in
@@ -88,7 +74,6 @@ def test_call_override_reverts_after_post_assert(pytester: pytest.Pytester) -> N
     that drain and confirm `_mpl_params` returns to the fixture default, so the
     override cannot leak into a later assertion in the same test.
     """
-    snap = _make_assertion(pytester)
     assert snap._mpl_params.tolerance == 2.0
 
     snap(tolerance=99.0)
@@ -98,10 +83,8 @@ def test_call_override_reverts_after_post_assert(pytester: pytest.Pytester) -> N
     assert snap._mpl_params.tolerance == 2.0
 
 
-def test_set_defaults_survives_post_assert(pytester: pytest.Pytester) -> None:
+def test_set_defaults_survives_post_assert(snap: MplSnapshotAssertion) -> None:
     """`set_defaults` rebinds the fixture params, so the drain doesn't undo it."""
-    snap = _make_assertion(pytester)
-
     assert snap.set_defaults(tolerance=99.0, remove_text=True, auto=False) is snap
     snap._post_assert()
 
@@ -110,22 +93,20 @@ def test_set_defaults_survives_post_assert(pytester: pytest.Pytester) -> None:
     assert snap._mpl_auto is False
 
 
-def test_set_defaults_no_args_keeps_params(pytester: pytest.Pytester) -> None:
+def test_set_defaults_no_args_keeps_params(snap: MplSnapshotAssertion) -> None:
     """Every argument is optional; omitting all of them changes nothing."""
-    snap = _make_assertion(pytester)
     snap.set_defaults()
     assert snap._mpl_params.tolerance == 2.0
     assert snap._mpl_auto is True
 
 
-def test_set_defaults_savefig_kwargs_replaces(pytester: pytest.Pytester) -> None:
+def test_set_defaults_savefig_kwargs_replaces(snap: MplSnapshotAssertion) -> None:
     """`savefig_kwargs` replaces wholesale, matching `merge()`."""
-    snap = _make_assertion(pytester)
     snap.set_defaults(savefig_kwargs={"dpi": 150})
     assert snap._mpl_params.savefig_kwargs == {"dpi": 150}
 
 
-def test_asserted_figs_entry_dies_with_the_figure(pytester: pytest.Pytester) -> None:
+def test_asserted_figs_entry_dies_with_the_figure(snap: MplSnapshotAssertion) -> None:
     """Closed figures drop out of the asserted set.
 
     With a plain `id()` set, a new figure allocated at a dead figure's
@@ -133,7 +114,6 @@ def test_asserted_figs_entry_dies_with_the_figure(pytester: pytest.Pytester) -> 
     the auto path. Weak tracking removes the entry as soon as the figure
     is garbage collected.
     """
-    snap = _make_assertion(pytester)
     fig = plt.figure()
     snap._mpl_asserted_figs.add(fig)
     assert fig in snap._mpl_asserted_figs
@@ -145,10 +125,9 @@ def test_asserted_figs_entry_dies_with_the_figure(pytester: pytest.Pytester) -> 
 
 
 def test_call_auto_override_persists_across_post_assert(
-    pytester: pytest.Pytester,
+    snap: MplSnapshotAssertion,
 ) -> None:
     """`auto` is deliberately not reverted — it governs once-per-test teardown."""
-    snap = _make_assertion(pytester)
     assert snap._mpl_auto is True
 
     snap(auto=False)
@@ -159,12 +138,9 @@ def test_call_auto_override_persists_across_post_assert(
 
 
 def test_describe_failure_falls_back_without_an_execution(
-    pytester: pytest.Pytester,
+    snap: MplSnapshotAssertion,
 ) -> None:
     """No execution recorded yet → the comparison message is the only source."""
-    from syrupy_matplotlib._fixture import _describe_failure
-
-    snap = _make_assertion(pytester)
     ext = MplFigureExtension()
     ext._mpl_last_failure_message = "Images differ (RMS 3.000 > tolerance 0.0)"
 
@@ -172,14 +148,13 @@ def test_describe_failure_falls_back_without_an_execution(
 
 
 def test_with_defaults_derives_a_matplotlib_assertion(
-    pytester: pytest.Pytester,
+    snap: MplSnapshotAssertion,
 ) -> None:
     """The derived assertion keeps the matplotlib state syrupy knows nothing of."""
 
     class CustomExtension(MplFigureExtension):
         pass
 
-    snap = _make_assertion(pytester)
     snap.set_defaults(tolerance=7.0, auto=False)
 
     def matcher(**_: object) -> None:
@@ -196,9 +171,10 @@ def test_with_defaults_derives_a_matplotlib_assertion(
     assert derived._mpl_asserted_figs is snap._mpl_asserted_figs
 
 
-def test_asserted_figs_remember_a_collected_figure(pytester: pytest.Pytester) -> None:
+def test_asserted_figs_remember_a_collected_figure(
+    snap: MplSnapshotAssertion,
+) -> None:
     """The weak set forgets a dead figure, but not that it was compared."""
-    snap = _make_assertion(pytester)
     assert snap._mpl_asserted_figs.has_compared is False
     fig = plt.figure()
     snap._mpl_asserted_figs.add(fig)

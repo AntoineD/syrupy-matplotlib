@@ -4,27 +4,10 @@ from __future__ import annotations
 
 import struct
 
-import matplotlib
-
-matplotlib.use("Agg")
-
-from typing import TYPE_CHECKING
-
 import matplotlib.pyplot as plt
 import pytest
 
 from syrupy_matplotlib._figures import save_figure_to_bytes
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-
-@pytest.fixture
-def fig() -> Iterator[plt.Figure]:
-    f, ax = plt.subplots()
-    ax.plot([0, 1], [0, 1])
-    yield f
-    plt.close(f)
 
 
 def test_returns_png_bytes(fig: plt.Figure) -> None:
@@ -47,17 +30,12 @@ def test_user_software_metadata_wins(fig: plt.Figure) -> None:
     assert b"my-tool" in chunks
 
 
-@pytest.mark.parametrize("dpi", [50, 100, 200])
-def test_dpi_kwarg_forwarded(fig: plt.Figure, dpi: int) -> None:
-    """Higher DPI yields larger byte output for the same figure."""
-    out = save_figure_to_bytes(fig, "png", {"dpi": dpi})
-    width, height = _png_dimensions(out)
-    assert width > 0
-    assert height > 0
-    if dpi == 200:
-        out_low = save_figure_to_bytes(fig, "png", {"dpi": 50})
-        w_low, _ = _png_dimensions(out_low)
-        assert width > w_low
+def test_dpi_kwarg_forwarded(fig: plt.Figure) -> None:
+    """Higher DPI yields a larger image of the same figure."""
+    low = _png_dimensions(save_figure_to_bytes(fig, "png", {"dpi": 50}))
+    high = _png_dimensions(save_figure_to_bytes(fig, "png", {"dpi": 200}))
+    assert min(low) > 0
+    assert high[0] > low[0]
 
 
 def test_caller_kwargs_not_mutated(fig: plt.Figure) -> None:
@@ -88,9 +66,7 @@ def _png_text_chunks(data: bytes) -> bytes:
 
 def _png_dimensions(data: bytes) -> tuple[int, int]:
     """Read width and height from the IHDR chunk."""
-    width = struct.unpack(">I", data[16:20])[0]
-    height = struct.unpack(">I", data[20:24])[0]
-    return width, height
+    return struct.unpack(">II", data[16:24])
 
 
 def test_format_kwarg_rejected(fig: plt.Figure) -> None:

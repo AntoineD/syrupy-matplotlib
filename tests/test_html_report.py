@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -13,6 +13,9 @@ from syrupy_matplotlib._html_report import generate_html_report
 from syrupy_matplotlib._reporting import ResultCollector
 from syrupy_matplotlib._reporting import ResultRecord
 from syrupy_matplotlib._types import ImageMatchStatus
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _passing_record(name: str) -> ResultRecord:
@@ -30,7 +33,7 @@ def _failing_record(name: str) -> ResultRecord:
 
 
 def _populated_collector() -> ResultCollector:
-    c = ResultCollector(results_root=Path("/tmp/x"))
+    c = ResultCollector()
     c.record(_passing_record("test_a"))
     c.record(_failing_record("test_z"))
     c.record(_passing_record("test_m"))
@@ -121,6 +124,10 @@ def test_report_urlencodes_image_paths(tmp_path: Path) -> None:
     An unencoded `test_plot[q#1].png` src stops at the `#` — the browser
     requests `test_plot[q` and the report card shows a broken image.
     """
+    # Linked only when it is in the report directory.
+    image = tmp_path / "test_plots" / "test_plot[q#1].png"
+    image.parent.mkdir()
+    image.write_bytes(b"")
     c = ResultCollector()
     c.record(
         ResultRecord(
@@ -134,9 +141,80 @@ def test_report_urlencodes_image_paths(tmp_path: Path) -> None:
     assert 'src="test_plots/test_plot[q#1].png"' not in body
 
 
+def test_report_names_images_missing_from_the_report_directory(
+    tmp_path: Path,
+) -> None:
+    """An image the report directory lacks is named, not linked as broken.
+
+    An xdist worker on another host (`--tx ssh=...`) keeps its images: its
+    records name them by a path that leads nowhere beside the report.
+    """
+    here = tmp_path / "test_plots" / "test_here.png"
+    here.parent.mkdir()
+    here.write_bytes(b"")
+    collector = ResultCollector()
+    collector.record(
+        ResultRecord(
+            test_name="test_plots.py::test_here",
+            image_status=ImageMatchStatus.MISSING.value,
+            result_image="test_plots/test_here.png",
+        )
+    )
+    collector.record(
+        ResultRecord(
+            test_name="test_plots.py::test_remote",
+            image_status=ImageMatchStatus.DIFF.value,
+            result_image="test_plots/test_remote.png",
+            baseline_image="test_plots/test_remote-expected.png",
+            diff_image="test_plots/test_remote-diff.png",
+        )
+    )
+
+    body = generate_failed_only_html_report(collector, tmp_path).read_text()
+
+    assert body.count("<img ") == 1
+    assert 'src="test_plots/test_here.png"' in body
+    for name in ("test_remote", "test_remote-expected", "test_remote-diff"):
+        assert (
+            '<p class="img-missing">Not in the report directory: '
+            f"<code>test_plots/{name}.png</code></p>"
+        ) in body
+
+
+def test_reports_withstand_image_paths_that_cannot_be_checked(
+    tmp_path: Path,
+) -> None:
+    """An image path the controller cannot stat is named, and costs no report.
+
+    A worker on another host may name an image by a path the controller
+    cannot check: here a file name too long for the filesystem, in a
+    directory that exists. Before Python 3.14, `Path.is_file()` raises that
+    error, which ended the session in a traceback with no report.
+    """
+    (tmp_path / "test_plots").mkdir()
+    diff_image = "test_plots/" + "x" * 300 + "-diff.png"
+    collector = ResultCollector()
+    collector.record(
+        ResultRecord(
+            test_name="test_plots.py::test_remote",
+            image_status=ImageMatchStatus.DIFF.value,
+            diff_image=diff_image,
+        )
+    )
+
+    html = generate_failed_only_html_report(collector, tmp_path).read_text()
+    basic = generate_basic_html_report(collector, tmp_path).read_text()
+
+    assert (
+        '<p class="img-missing">Not in the report directory: '
+        f"<code>{diff_image}</code></p>"
+    ) in html
+    assert "test_plots.py::test_remote" in basic
+
+
 def test_reports_label_the_baseline_variant(tmp_path: Path) -> None:
     """Both HTML reports say which baseline variant a comparison used."""
-    collector = ResultCollector(results_root=tmp_path)
+    collector = ResultCollector()
     collector.record(
         ResultRecord(
             test_name="test_v",
