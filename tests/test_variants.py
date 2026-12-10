@@ -9,17 +9,16 @@ day CI bumps matplotlib.
 
 from __future__ import annotations
 
-import inspect
 import json
 import textwrap
 from importlib.metadata import version as get_distribution_version
 from typing import TYPE_CHECKING
 
 import pytest
-import syrupy
 from _helpers import FAILING_SESSION_FINISH_CONFTEST
 from _helpers import FAILING_SESSION_FINISH_ERROR
 from _helpers import read_json_report
+from _helpers import skip_without_syrupy_option
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -753,11 +752,7 @@ def test_pin_run_keeps_orphaned_variants_when_cleanup_is_off(
     The prune stands in for syrupy's deletion of unused snapshots, which
     these two options disable.
     """
-    if option not in inspect.getsource(syrupy.pytest_addoption):
-        # Not reached with a syrupy that has both options.
-        pytest.skip(  # pragma: no cover
-            f"The installed syrupy has no {option} option."
-        )
+    skip_without_syrupy_option(option)
     make_variant(pytester, canonical=PLOT_A, variant=PLOT_B)
     orphan = variant_path(pytester).parent / "test_gone.png"
     orphan.write_bytes(variant_path(pytester).read_bytes())
@@ -1088,8 +1083,8 @@ def test_pin_refuses_numprocesses(pytester: pytest.Pytester) -> None:
 
 @pytest.mark.parametrize(
     "xdist_args",
-    [("-n", "0"), ("--dist", "load"), ("-p", "no:xdist")],
-    ids=["no-workers", "dist-without-workers", "xdist-disabled"],
+    [("-n", "0"), ("-p", "no:xdist")],
+    ids=["no-workers", "xdist-disabled"],
 )
 def test_pin_runs_when_xdist_does_not_distribute(
     pytester: pytest.Pytester, xdist_args: tuple[str, ...]

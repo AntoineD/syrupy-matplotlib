@@ -10,6 +10,8 @@ from __future__ import annotations
 import textwrap
 from typing import TYPE_CHECKING
 
+from _helpers import skip_without_syrupy_option
+
 if TYPE_CHECKING:
     import pytest
 
@@ -76,6 +78,7 @@ def test_update_new_only_creates_a_missing_figure_baseline(
     pytester: pytest.Pytester,
 ) -> None:
     """`--snapshot-update-new-only` writes the figure baseline like the amber one."""
+    skip_without_syrupy_option("--snapshot-update-new-only")
     pytester.makepyfile(test_mixed=NEW_ONLY_TEST.format(data="[1, 2, 3]"))
 
     result = pytester.runpytest("--snapshot-update-new-only")
@@ -91,6 +94,7 @@ def test_update_new_only_leaves_an_existing_figure_baseline(
     pytester: pytest.Pytester,
 ) -> None:
     """The option only creates: a baseline that differs still fails, unchanged."""
+    skip_without_syrupy_option("--snapshot-update-new-only")
     pytester.makepyfile(test_mixed=NEW_ONLY_TEST.format(data="[1, 2, 3]"))
     pytester.runpytest("--snapshot-update")
     baseline = pytester.path / "__snapshots__" / "test_mixed" / "test_both.png"

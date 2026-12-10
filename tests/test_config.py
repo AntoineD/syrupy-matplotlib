@@ -429,6 +429,19 @@ def test_pin_without_update_is_an_error(pytester: pytest.Pytester) -> None:
         pytester.parseconfigure("--snapshot-matplotlib-pin-variant")
 
 
+def test_pin_with_dist_but_no_workers_is_allowed(pytester: pytest.Pytester) -> None:
+    """`--dist` without `--tx` or `-n` names no worker to run the tests in.
+
+    Checked at configure time: what xdist makes of these options later
+    depends on its version, which runs the tests itself or refuses them.
+    """
+    config = pytester.parseconfigure(
+        "--snapshot-update", "--snapshot-matplotlib-pin-variant", "--dist", "load"
+    )
+
+    assert resolve_config(config).write_variants
+
+
 def test_pin_under_xdist_is_an_error(pytester: pytest.Pytester) -> None:
     """Variant generation is single-process by construction.
 

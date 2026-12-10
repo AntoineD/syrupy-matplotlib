@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 import json
-from typing import TYPE_CHECKING
 from typing import Any
 
-if TYPE_CHECKING:
-    import pytest
+import pytest
+import syrupy
 
 #: Conftest whose session finish fails once the tests have run. The session
 #: ends in its traceback, without pytest's terminal summary.
@@ -30,3 +30,19 @@ def read_json_report(pytester: pytest.Pytester) -> dict[str, Any]:
         The parsed `results.json`.
     """
     return json.loads((pytester.path / "figure-report" / "results.json").read_text())
+
+
+def skip_without_syrupy_option(option: str) -> None:
+    """Skip the running test when the installed syrupy lacks a command-line option.
+
+    The oldest syrupy supported, which the minimum-dependency job of the CI
+    installs, has fewer options than the newest.
+
+    Args:
+        option: The option, e.g. `"--snapshot-update-new-only"`.
+    """
+    if option not in inspect.getsource(syrupy.pytest_addoption):
+        # Not reached with the syrupy the coverage is measured with.
+        pytest.skip(  # pragma: no cover
+            f"The installed syrupy has no {option} option."
+        )
