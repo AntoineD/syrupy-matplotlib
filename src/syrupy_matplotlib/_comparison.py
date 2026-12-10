@@ -6,6 +6,7 @@ an immutable `ImageResult` that `_reporting.py` consumes.
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 from matplotlib.testing.compare import compare_images
@@ -31,6 +32,36 @@ def build_artifact_paths(
     return diff_dir / f"{stem}.{ext}", diff_dir / f"{stem}-expected.{ext}"
 
 
+def build_diff_path(diff_dir: Path, stem: str, ext: str = "png") -> Path:
+    """Return where `run_comparison` puts the diff image of a mismatch.
+
+    Args:
+        diff_dir: Directory the artifacts of the snapshot are written to.
+        stem: Filename stem of the snapshot.
+        ext: Image format extension without a leading dot.
+
+    Returns:
+        The path of the diff image.
+    """
+    return diff_dir / f"{stem}-diff.{ext}"
+
+
+def remove_stale_diff(diff_dir: Path, stem: str, ext: str = "png") -> None:
+    """Delete the diff image an earlier comparison of the snapshot left.
+
+    A snapshot can be compared more than once in a session (a rerun plugin,
+    xdist's `--dist each`): the diff image of a first mismatch must not
+    outlive a later comparison that produces none.
+
+    Args:
+        diff_dir: Directory the artifacts of the snapshot are written to.
+        stem: Filename stem of the snapshot.
+        ext: Image format extension without a leading dot.
+    """
+    with contextlib.suppress(OSError):
+        build_diff_path(diff_dir, stem, ext).unlink(missing_ok=True)
+
+
 def run_comparison(
     test_bytes: bytes,
     baseline_bytes: bytes | None,
@@ -45,7 +76,10 @@ def run_comparison(
     Wraps `matplotlib.testing.compare.compare_images()` with an RMS
     tolerance. The actual + baseline blobs are written under *diff_dir*
     (`compare_images` reads them by path), and matplotlib's auto-generated
-    diff PNG is renamed into place in the same directory.
+    diff PNG is moved into place in the same directory, over the one an
+    earlier comparison of the same snapshot left. That earlier diff image is
+    deleted when this comparison produces none (a match, a missing baseline,
+    images of different sizes).
 
     Args:
         test_bytes: Bytes freshly serialized from the test figure.
@@ -68,6 +102,9 @@ def run_comparison(
     diff_dir.mkdir(parents=True, exist_ok=True)
     actual_path, baseline_path = build_artifact_paths(diff_dir, stem, ext)
     actual_path.write_bytes(test_bytes)
+    # Before any outcome is known: every return below that carries no diff
+    # image must leave none behind either.
+    remove_stale_diff(diff_dir, stem, ext)
 
     if baseline_bytes is None:
         return ImageResult(
@@ -122,9 +159,10 @@ def run_comparison(
         "diff"
     ):  # pragma: no branch — matplotlib populates "diff" on a real failure
         diff_src = Path(str(err["diff"]))
-        candidate = diff_dir / f"{stem}-diff.{ext}"
+        candidate = build_diff_path(diff_dir, stem, ext)
         try:
-            diff_src.rename(candidate)
+            # Not `rename`, which on Windows refuses an existing target.
+            diff_src.replace(candidate)
             diff_dest = candidate
         except OSError:  # pragma: no cover
             diff_dest = None

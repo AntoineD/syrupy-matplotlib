@@ -211,7 +211,7 @@ Accepted boolean literals: `true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`.
 | `--snapshot-matplotlib-report` | this plugin | Generate an HTML report in `figure-report/`. |
 | `--snapshot-matplotlib-report=html,json` | this plugin | Select report formats (`html`, `json`, `basic-html`). |
 | `--snapshot-matplotlib-report-dir` | this plugin | Where artifacts and reports land (default `figure-report/`). |
-| `--snapshot-matplotlib-pin-variant` | this plugin | With `--snapshot-update`, write [baseline variants](#baseline-variants) for the installed matplotlib instead of rewriting the canonical baselines. |
+| `--snapshot-matplotlib-pin-variant` | this plugin | With `--snapshot-update`, write the figures' [baseline variants](#baseline-variants) for the installed matplotlib instead of rewriting their canonical baselines. Other syrupy snapshots are updated as usual. |
 
 > **Warning:** Passing `--snapshot-ignore-file-extensions=png` silently
 > disables figure discovery. The plugin emits a warning if this is detected.
@@ -455,6 +455,12 @@ a no-op.
 A snapshot cannot exist as a variant only: if the canonical baseline is
 missing, step 2 fails and tells you to run step 1 first.
 
+Step 2 pins figures only. For every other syrupy snapshot in the run (the
+plain `snapshot` fixture, another extension) it is an ordinary
+`--snapshot-update`: a value that differs in the old environment overwrites
+the canonical snapshot. Run step 2 on the figure tests alone (a path, a
+marker), or review the other snapshot changes before committing.
+
 ### Things to know
 
 - **Pinning happens in the environment, never on the command line.** There is
@@ -481,8 +487,11 @@ missing, step 2 fails and tells you to run step 1 first.
   run, or a `git rm`. A pin run only cleans up after the test modules it ran,
   and not at all when it ran part of one (`-k`, `-m`, `--deselect`, `--lf`,
   `--sw`, a `file.py::test` argument): a test left out cannot report that its
-  canonical baseline went missing. The variants of a deleted or renamed
-  module need a `git rm`.
+  canonical baseline went missing. For the same reason it leaves alone a
+  module in which a test did not run and pass — skipped, xfailed or
+  xpassed. It deletes nothing under syrupy's `--snapshot-no-cleanup` or
+  `--snapshot-disable-unused`. The variants of a deleted or renamed module
+  need a `git rm`.
 - **Variant generation refuses `-n`.** Reading variants is xdist-safe (that
   is what CI does), but a pin run deletes redundant variants and reports
   the deletions, which is per-worker bookkeeping — the flag errors out

@@ -28,6 +28,7 @@ from syrupy.data import SnapshotCollections
 from syrupy.extensions.single_file import SingleFileSnapshotExtension
 from syrupy.extensions.single_file import WriteMode
 
+from ._comparison import remove_stale_diff
 from ._comparison import run_comparison
 from ._config import VARIANT_ROOT_DIRNAME
 from ._config import VARIANT_TAG_PATTERN
@@ -468,6 +469,17 @@ class MplFigureExtension(SingleFileSnapshotExtension):
             and not self._mpl_keep_match_artifacts
         ):
             self._mpl_last_failure_message = None
+            # An earlier comparison of this snapshot in the session (a rerun
+            # plugin) may have failed and left a diff image this match
+            # contradicts. This path never needed an artifact directory, so
+            # it does not start requiring one.
+            collector = self._mpl_collector
+            if collector is not None and collector.results_root is not None:
+                remove_stale_diff(
+                    collector.results_root / self._artifact_subdir(),
+                    stem,
+                    self.file_extension,
+                )
             self._record(
                 stem,
                 ImageResult(status=ImageMatchStatus.MATCH, tolerance=params.tolerance),

@@ -9,7 +9,7 @@ The plugin owns:
   the workers hand to the controller (`_xdist`).
 - Pruning variant baselines that no canonical baseline backs, which syrupy's
   unused-snapshot cleanup cannot see (`_prune_orphaned_variants`), in the
-  modules a complete run collected.
+  modules whose every collected test a complete run ran and passed.
 """
 
 from __future__ import annotations
@@ -118,11 +118,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         default=False,
         help=(
-            "With --snapshot-update, write the baselines this run renders as "
-            "variants pinned to the installed matplotlib "
+            "With --snapshot-update, write the figure baselines this run "
+            "renders as variants pinned to the installed matplotlib "
             "(__snapshots_variants__/mpl-<major>.<minor>/<module>/) instead of "
-            "rewriting the canonical baselines. Comparison runs pick those up "
-            "automatically and need no flag."
+            "rewriting the canonical figure baselines. Comparison runs pick "
+            "those up automatically and need no flag. The snapshots of other "
+            "syrupy extensions are updated as by any --snapshot-update run."
         ),
     )
     parser.addini(
@@ -408,6 +409,11 @@ class Plugin:
     _has_deselected: bool
     """`True` once pytest announced deselected tests (`pytest_deselected`)."""
 
+    _passed_nodeids: set[str]
+    """Node ids of the tests whose call phase ran and passed, xpassed ones
+    excluded. Filled on variant-writing runs only, for the prune of orphaned
+    variants."""
+
     def __init__(
         self,
         config: Config,
@@ -431,6 +437,7 @@ class Plugin:
         self._is_xdist_worker = is_xdist_worker
         self._pruned_variants = []
         self._has_deselected = False
+        self._passed_nodeids = set()
 
     def bind_extension_class(self) -> None:
         """Stamp session-wide state onto `MplFigureExtension` class attributes.
@@ -484,6 +491,26 @@ class Plugin:
         """
         if items:
             self._has_deselected = True
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        """Note the tests whose call phase ran and passed, on a pin run.
+
+        This is what tells a test that judged its baselines from one that
+        could not fail the run: a skipped test (in setup, where no call
+        report exists, or in its body), an xfailed one (a skipped report)
+        and an xpassed one (a passed report carrying `wasxfail`) are all
+        left out. A test rerun by a plugin counts once an attempt passed.
+
+        Args:
+            report: The report of one phase of one test.
+        """
+        if (
+            self.config.write_variants
+            and report.when == "call"
+            and report.passed
+            and not hasattr(report, "wasxfail")
+        ):
+            self._passed_nodeids.add(report.nodeid)
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_call(self, item: pytest.Item) -> Generator[None, None, None]:
@@ -554,8 +581,9 @@ class Plugin:
         Args:
             session: The current pytest session.
             exitstatus: Session exit code; a variant-writing run prunes
-                orphaned variants only when it is zero, and when the run
-                left out no test of the modules it collected.
+                orphaned variants only when it is zero, when the run left
+                out no test of the modules it collected, and when the user
+                did not turn syrupy's cleanup of unused snapshots off.
         """
         if self._is_xdist_worker:
             _xdist.publish_worker_results(session.config, self.collector)
@@ -567,15 +595,20 @@ class Plugin:
         # *because* a canonical baseline went missing, and deleting the variant
         # that reported it would destroy the copy the user is about to restore
         # the canonical baseline from. And only a complete one: a test left out
-        # of the run cannot fail it, so its variant would look orphaned.
+        # of the run cannot fail it, so its variant would look orphaned. The
+        # same goes, module by module, for a test that was collected and did
+        # not pass its call phase, see `_prune_orphaned_variants`. And the
+        # prune stands in for syrupy's deletion of unused snapshots, so it
+        # honors the options that turn that one off.
         if (
             self.config.write_variants
             and exitstatus == 0
             and not self._has_deselected
             and not _narrows_modules(session.config)
+            and not _disables_cleanup(session.config)
         ):
             self._pruned_variants = _prune_orphaned_variants(
-                session, self.config.variant
+                session, self.config.variant, self._passed_nodeids
             )
 
         if self.config.report:
@@ -760,6 +793,24 @@ def _narrows_modules(config: pytest.Config) -> bool:
     )
 
 
+def _disables_cleanup(config: pytest.Config) -> bool:
+    """Tell whether the user opted out of syrupy's unused-snapshot cleanup.
+
+    Read with a default: a syrupy release in the supported range may not
+    define both options.
+
+    Args:
+        config: The pytest `Config` object.
+
+    Returns:
+        `True` under `--snapshot-no-cleanup` or `--snapshot-disable-unused`.
+    """
+    return any(
+        getattr(config.option, dest, False)
+        for dest in ("no_cleanup", "disable_unused_snapshots")
+    )
+
+
 def _walk_owned_dirs(
     root: Path, snapshot_dirname: str | None
 ) -> Iterator[tuple[Path, list[str]]]:
@@ -829,7 +880,9 @@ def _clear_previous_artifacts(diff_dir: Path, snapshot_dirname: str) -> None:
                     (directory / name).unlink()
 
 
-def _prune_orphaned_variants(session: pytest.Session, tag: str) -> list[Path]:
+def _prune_orphaned_variants(
+    session: pytest.Session, tag: str, passed_nodeids: set[str]
+) -> list[Path]:
     """Delete this environment's variants that no canonical baseline backs.
 
     A variant whose canonical baseline is gone — the test was renamed or
@@ -847,29 +900,47 @@ def _prune_orphaned_variants(session: pytest.Session, tag: str) -> list[Path]:
     - only the variant directories of the modules this session ran a test
       of, never the other modules under the tag directory, whose tests did
       not run (a path argument, `--lf` skipping a file);
+    - among those, only the modules whose every collected test ran its call
+      phase and passed it: a skipped, xfailed or xpassed test, or one whose
+      call never ran, cannot fail the run over a missing canonical baseline,
+      and which variants are its own is not known here, so its whole module
+      is left alone;
     - the caller restricts it to clean runs that left out no test of the
       modules they collected.
 
     The variants of a module that was deleted or renamed, or that lost its
     last test, are therefore left alone.
 
+    Out of reach: a test that a `pytest_collection_modifyitems` hook removed
+    from `session.items` without announcing it through `pytest_deselected`.
+    It is in no report and in no list, so nothing here can tell it from a
+    test that does not exist, and its variant goes if its canonical baseline
+    is missing.
+
     Args:
         session: The current pytest session.
         tag: Variant tag of this environment.
+        passed_nodeids: Node ids of the tests whose call phase ran and
+            passed, xpassed ones excluded.
 
     Returns:
         The deleted files, in the order they were swept.
     """
     # Syrupy's `--snapshot-dirname`, which is where the canonical baselines are.
     snapshot_dirname = str(session.config.option.snapshot_dirname)
-    # `<variant root>/<tag>/<module_stem>` for each test file that ran.
-    module_dirs = {
-        item.path.parent / _config.VARIANT_ROOT_DIRNAME / tag / item.path.stem
-        for item in session.items
-    }
+    # `<variant root>/<tag>/<module_stem>` for each test file that ran, with
+    # whether every test collected from it passed.
+    module_dirs: dict[Path, bool] = {}
+    for item in session.items:
+        module_dir = (
+            item.path.parent / _config.VARIANT_ROOT_DIRNAME / tag / item.path.stem
+        )
+        module_dirs[module_dir] = (
+            module_dirs.get(module_dir, True) and item.nodeid in passed_nodeids
+        )
     pruned: list[Path] = []
-    for module_dir in sorted(module_dirs):
-        if not module_dir.is_dir():
+    for module_dir, has_all_passed in sorted(module_dirs.items()):
+        if not has_all_passed or not module_dir.is_dir():
             continue
         root = module_dir.parent.parent
         # `<module_stem>/<name>.png` is the whole layout; anything deeper, or

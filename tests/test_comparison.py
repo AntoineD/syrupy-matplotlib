@@ -175,3 +175,69 @@ def test_run_comparison_missing_baseline(tmp_path: Path) -> None:
     assert result.status == ImageMatchStatus.MISSING
     assert not is_passing(result.status)
     assert result.error_message is not None
+
+
+@pytest.mark.parametrize("keep_on_match", [True, False], ids=["kept", "not-kept"])
+def test_run_comparison_match_after_diff_removes_the_diff_image(
+    tmp_path: Path, keep_on_match: bool
+) -> None:
+    """A snapshot compared twice keeps no diff image once it matches.
+
+    A rerun plugin compares the same snapshot again in the same session: the
+    diff image of the first, failed attempt contradicts the match.
+    """
+    png_a = _png_bytes([1, 2, 3])
+    png_b = _png_bytes([3, 2, 1])
+    first = run_comparison(
+        test_bytes=png_a,
+        baseline_bytes=png_b,
+        tolerance=0.0,
+        diff_dir=tmp_path,
+        stem="foo",
+    )
+    assert first.diff_path is not None
+    assert first.diff_path.exists()
+
+    result = run_comparison(
+        test_bytes=png_a,
+        baseline_bytes=png_a,
+        tolerance=0.0,
+        diff_dir=tmp_path,
+        stem="foo",
+        keep_on_match=keep_on_match,
+    )
+
+    assert result.status == ImageMatchStatus.MATCH
+    assert not first.diff_path.exists()
+
+
+def test_run_comparison_diff_twice_keeps_the_diff_image(tmp_path: Path) -> None:
+    """A second mismatch of a snapshot replaces the diff image of the first.
+
+    Moving the new diff image must not fail on the one already in place
+    (`Path.rename` does on Windows), which would drop it from the result.
+    """
+    png_a = _png_bytes([1, 2, 3])
+    png_b = _png_bytes([3, 2, 1])
+    png_c = _png_bytes([2, 2, 2])
+    first = run_comparison(
+        test_bytes=png_a,
+        baseline_bytes=png_b,
+        tolerance=0.0,
+        diff_dir=tmp_path,
+        stem="foo",
+    )
+    assert first.diff_path is not None
+    first_diff = first.diff_path.read_bytes()
+
+    result = run_comparison(
+        test_bytes=png_a,
+        baseline_bytes=png_c,
+        tolerance=0.0,
+        diff_dir=tmp_path,
+        stem="foo",
+    )
+
+    assert result.status == ImageMatchStatus.DIFF
+    assert result.diff_path == first.diff_path
+    assert result.diff_path.read_bytes() != first_diff

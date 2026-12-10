@@ -180,6 +180,33 @@ def test_matches_bytes_equal_fast_path_no_filesystem_io(tmp_path: Path) -> None:
     assert record.diff_image is None
 
 
+def test_matches_bytes_equal_fast_path_removes_a_stale_diff(tmp_path: Path) -> None:
+    """A byte-identical match deletes the diff image of an earlier mismatch.
+
+    A rerun plugin compares the same snapshot again in the same session: the
+    first attempt failed and left a diff image, which the match contradicts.
+    """
+    coll = ResultCollector(results_root=tmp_path / "figure-report")
+    ext = _fresh_extension(collector=coll)
+    ext._mpl_keep_match_artifacts = False
+    ext._mpl_test_filepath = str(tmp_path / "test_it.py")
+    ext._mpl_rootpath = tmp_path
+    fig, ax = plt.subplots()
+    ax.plot([1, 2, 3])
+    try:
+        png = ext.serialize(fig)
+        ax.plot([3, 2, 1])
+        other_png = ext.serialize(fig)
+    finally:
+        plt.close(fig)
+    assert ext.matches(serialized_data=png, snapshot_data=other_png) is False
+    (diff,) = (tmp_path / "figure-report").rglob("*-diff.png")
+
+    assert ext.matches(serialized_data=png, snapshot_data=png) is True
+
+    assert not diff.exists()
+
+
 def test_matches_bytes_equal_with_keep_artifacts_falls_through(tmp_path: Path) -> None:
     """When report flag is set, fast path is bypassed so artifacts are written."""
     results_root = tmp_path / "figure-report"

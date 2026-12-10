@@ -9,12 +9,14 @@ day CI bumps matplotlib.
 
 from __future__ import annotations
 
+import inspect
 import json
 import textwrap
 from importlib.metadata import version as get_distribution_version
 from typing import TYPE_CHECKING
 
 import pytest
+import syrupy
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -618,6 +620,83 @@ def test_narrowed_pin_run_keeps_variants_of_tests_left_out(
     assert result.ret == 0
     result.stdout.no_fnmatch_line("*orphaned variant baseline*")
     assert variant.exists()
+
+
+@pytest.mark.parametrize(
+    ("decorator", "first_line"),
+    [
+        ("@pytest.mark.skip", "pass"),
+        ("@pytest.mark.xfail", "pass"),
+        ("", "pytest.skip('not here')"),
+    ],
+    ids=["skip-mark", "xfail", "skip-in-body"],
+)
+def test_pin_run_keeps_variants_of_a_module_with_a_test_that_did_not_pass(
+    pytester: pytest.Pytester, decorator: str, first_line: str
+) -> None:
+    """A pin run does not sweep a module one of whose tests did not pass.
+
+    The canonical baseline of `test_two` is lost by accident, and its variant
+    is the copy to restore it from. Skipped or xfailed, `test_two` cannot
+    fail the run over it: the run is clean, and must not sweep what it could
+    not judge.
+    """
+    two_tests = textwrap.dedent("""\
+        import matplotlib.pyplot as plt
+        import pytest
+
+        def test_one(snapshot_matplotlib):
+            fig, ax = plt.subplots()
+            ax.plot(DATA)
+            assert fig == snapshot_matplotlib
+
+        DECORATOR
+        def test_two(snapshot_matplotlib):
+            FIRST_LINE
+            fig, ax = plt.subplots()
+            ax.plot(DATA[::-1])
+            assert fig == snapshot_matplotlib
+    """)
+    plain = two_tests.replace("DECORATOR\n", "").replace("FIRST_LINE", "pass")
+    pytester.makepyfile(test_plots=f"DATA = [1, 2, 3]\n{plain}")
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=2)
+    pytester.makepyfile(test_plots=f"DATA = [1, 3, 2]\n{plain}")
+    pytester.runpytest("--snapshot-update", PIN).assert_outcomes(passed=2)
+    variant = variant_path(pytester).parent / "test_two.png"
+    assert variant.exists()
+    (canonical_path(pytester).parent / "test_two.png").unlink()
+    marked = two_tests.replace("DECORATOR", decorator).replace("FIRST_LINE", first_line)
+    pytester.makepyfile(test_plots=f"DATA = [1, 3, 2]\n{marked}")
+
+    result = pytester.runpytest("--snapshot-update", PIN)
+
+    assert result.ret == 0
+    result.stdout.no_fnmatch_line("*orphaned variant baseline*")
+    assert variant.exists()
+
+
+@pytest.mark.parametrize(
+    "option", ["--snapshot-no-cleanup", "--snapshot-disable-unused"]
+)
+def test_pin_run_keeps_orphaned_variants_when_cleanup_is_off(
+    pytester: pytest.Pytester, option: str
+) -> None:
+    """A pin run deletes no orphaned variant when the user turned cleanup off.
+
+    The prune stands in for syrupy's deletion of unused snapshots, which
+    these two options disable.
+    """
+    if option not in inspect.getsource(syrupy.pytest_addoption):
+        pytest.skip(f"The installed syrupy has no {option} option.")
+    make_variant(pytester, canonical=PLOT_A, variant=PLOT_B)
+    orphan = variant_path(pytester).parent / "test_gone.png"
+    orphan.write_bytes(variant_path(pytester).read_bytes())
+
+    result = pytester.runpytest("--snapshot-update", PIN, option)
+
+    result.assert_outcomes(passed=1)
+    result.stdout.no_fnmatch_line("*orphaned variant baseline*")
+    assert orphan.exists()
 
 
 def test_matching_canonical_writes_nothing(pytester: pytest.Pytester) -> None:

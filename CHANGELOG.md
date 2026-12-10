@@ -65,8 +65,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   baseline from. The cleanup of orphaned variants now covers only the test
   modules the run executed, and is skipped when the run left out part of
   one (`-k`, `-m`, `--deselect`, `--lf`, `--sw`, a `file.py::test`
-  argument). The variants of a deleted or renamed module are no longer
-  removed and need a `git rm`.
+  argument). It also leaves alone a module in which a test did not run and
+  pass (skipped, xfailed or xpassed), since such a test cannot report its
+  missing canonical baseline either. The variants of a deleted or renamed
+  module are no longer removed and need a `git rm`.
+- A `--snapshot-matplotlib-pin-variant` run no longer deletes orphaned
+  variants under syrupy's `--snapshot-no-cleanup` or
+  `--snapshot-disable-unused`.
+- A snapshot compared more than once in a session (a rerun plugin) no longer
+  keeps the diff image of an earlier mismatch after it matches, and on
+  Windows a second mismatch no longer loses its diff image.
 - pytest-xdist loaded as `-p xdist.plugin` (with
   `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`) is now recognized: the summary is
   printed and the report covers every worker, instead of each worker
