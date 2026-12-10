@@ -411,6 +411,18 @@ def test_report_dir_rejects_a_custom_snapshot_dirname(
         )
 
 
+def test_report_dir_rejects_an_absolute_snapshot_dirname(
+    pytester: pytest.Pytester,
+) -> None:
+    """An absolute `--snapshot-dirname` is one directory, wherever it is."""
+    baselines = pytester.path / "baselines"
+    with pytest.raises(pytest.UsageError, match="which holds baselines"):
+        pytester.parseconfigure(
+            f"--snapshot-dirname={baselines}",
+            f"--snapshot-matplotlib-report-dir={baselines}",
+        )
+
+
 def test_pin_without_update_is_an_error(pytester: pytest.Pytester) -> None:
     """Pinning is a modifier on `--snapshot-update`, not a mode of its own."""
     with pytest.raises(pytest.UsageError, match="--snapshot-update"):

@@ -6,6 +6,7 @@ import gc
 
 import matplotlib.pyplot as plt
 import pytest
+from syrupy.assertion import SnapshotAssertion
 from syrupy.location import PyTestLocation
 from syrupy.session import SnapshotSession
 
@@ -13,6 +14,8 @@ from syrupy_matplotlib._assertion import MplSnapshotAssertion
 from syrupy_matplotlib._extension import MplFigureExtension
 from syrupy_matplotlib._fixture import _describe_failure
 from syrupy_matplotlib._params import SnapshotParams
+from syrupy_matplotlib._reporting import ResultCollector
+from syrupy_matplotlib._types import ImageMatchStatus
 
 
 @pytest.fixture
@@ -157,7 +160,7 @@ def test_with_defaults_derives_a_matplotlib_assertion(
 
     snap.set_defaults(tolerance=7.0, auto=False)
 
-    def matcher(**_: object) -> None:
+    def matcher(**_: object) -> None:  # pragma: no cover
         return None
 
     derived = snap.with_defaults(extension_class=CustomExtension, matcher=matcher)
@@ -185,3 +188,31 @@ def test_asserted_figs_remember_a_collected_figure(
 
     assert len(snap._mpl_asserted_figs) == 0
     assert snap._mpl_asserted_figs.has_compared is True
+
+
+def test_get_assert_diff_is_syrupy_s_before_any_comparison(
+    snap: MplSnapshotAssertion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no extension that ran a comparison, syrupy's own lines are returned."""
+    monkeypatch.setattr(
+        SnapshotAssertion, "get_assert_diff", lambda _self, **_kwargs: ["syrupy's"]
+    )
+
+    assert snap.get_assert_diff() == ["syrupy's"]
+
+
+def test_missing_result_has_no_image_without_a_report_root(
+    snap: MplSnapshotAssertion,
+) -> None:
+    """A collector with nowhere to write still gets the `MISSING` result."""
+    ext = snap.extension
+    ext._mpl_params = snap._mpl_params
+    ext._mpl_last_stem = "test_it"
+
+    result = snap._build_missing_result(
+        ext, ResultCollector(results_root=None), b"png", "test_it"
+    )
+
+    assert result.status is ImageMatchStatus.MISSING
+    assert result.tolerance == 2.0
+    assert result.actual_path is None

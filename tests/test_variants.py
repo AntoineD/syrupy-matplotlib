@@ -754,7 +754,10 @@ def test_pin_run_keeps_orphaned_variants_when_cleanup_is_off(
     these two options disable.
     """
     if option not in inspect.getsource(syrupy.pytest_addoption):
-        pytest.skip(f"The installed syrupy has no {option} option.")
+        # Not reached with a syrupy that has both options.
+        pytest.skip(  # pragma: no cover
+            f"The installed syrupy has no {option} option."
+        )
     make_variant(pytester, canonical=PLOT_A, variant=PLOT_B)
     orphan = variant_path(pytester).parent / "test_gone.png"
     orphan.write_bytes(variant_path(pytester).read_bytes())
