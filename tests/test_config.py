@@ -114,10 +114,15 @@ def test_ini_tolerance_invalid(pytester: pytest.Pytester) -> None:
         pytester.parseconfigure()
 
 
-def test_ini_tolerance_rejects_negative(pytester: pytest.Pytester) -> None:
-    """A negative RMS threshold fails every comparison; name the mistake early."""
-    pytester.makeini("[pytest]\nsnapshot_matplotlib_tolerance = -1\n")
-    with pytest.raises(pytest.UsageError, match="non-negative"):
+@pytest.mark.parametrize("value", ["-1", "nan"], ids=["negative", "nan"])
+def test_ini_tolerance_rejects_unusable(pytester: pytest.Pytester, value: str) -> None:
+    """A negative or NaN RMS threshold is named as a mistake early.
+
+    The first fails every comparison, the second every one that is not
+    byte-identical: NaN compares false with everything, `< 0` included.
+    """
+    pytester.makeini(f"[pytest]\nsnapshot_matplotlib_tolerance = {value}\n")
+    with pytest.raises(pytest.UsageError, match=f"value '{value}'.*non-negative"):
         pytester.parseconfigure()
 
 

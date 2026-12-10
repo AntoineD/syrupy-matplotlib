@@ -478,7 +478,11 @@ missing, step 2 fails and tells you to run step 1 first.
   orphaned canonical baseline. The next clean step-2 pin run in an environment
   deletes that environment's variants which no canonical baseline backs, and
   lists what it removed; other environments' variants wait for their own pin
-  run, or a `git rm`.
+  run, or a `git rm`. A pin run only cleans up after the test modules it ran,
+  and not at all when it ran part of one (`-k`, `-m`, `--deselect`, `--lf`,
+  `--sw`, a `file.py::test` argument): a test left out cannot report that its
+  canonical baseline went missing. The variants of a deleted or renamed
+  module need a `git rm`.
 - **Variant generation refuses `-n`.** Reading variants is xdist-safe (that
   is what CI does), but a pin run deletes redundant variants and reports
   the deletions, which is per-worker bookkeeping — the flag errors out

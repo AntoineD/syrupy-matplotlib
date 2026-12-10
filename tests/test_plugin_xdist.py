@@ -122,3 +122,38 @@ def test_xdist_warns_about_dead_worker(pytester: pytest.Pytester) -> None:
     result.stdout.fnmatch_lines([
         "*xdist worker gw0 died before handing over its results*"
     ])
+
+
+@pytest.mark.parametrize(
+    "xdist_plugin", ["xdist", "xdist.plugin"], ids=["entry-point", "module"]
+)
+def test_xdist_recognized_under_either_plugin_name(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, xdist_plugin: str
+) -> None:
+    """The controller gathers the workers' records however xdist was loaded.
+
+    Without plugin autoload, `-p xdist.plugin` registers xdist under the name
+    of its module rather than of its entry point. Workers taken for
+    controllers would each write a report of their own records, and the
+    controller would print no summary.
+    """
+    pytester.makepyfile(test_plots=XDIST_TEST)
+    pytester.runpytest("--snapshot-update", "-p", "no:xdist")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+
+    result = pytester.runpytest(
+        "-p",
+        xdist_plugin,
+        "-p",
+        "syrupy",
+        "-p",
+        "syrupy_matplotlib._plugin",
+        "-n",
+        "2",
+        "--snapshot-matplotlib-report=json",
+    )
+
+    result.assert_outcomes(passed=4)
+    result.stdout.fnmatch_lines(["Images: 4 OK, 0 failed"])
+    data = json.loads((pytester.path / "figure-report" / "results.json").read_text())
+    assert data["summary"]["total"] == 4

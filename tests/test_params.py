@@ -56,11 +56,16 @@ def test_merge_no_op() -> None:
     assert merged == base
 
 
-def test_merge_rejects_negative_tolerance() -> None:
-    """A per-call `snapshot_matplotlib(tolerance=-1)` fails with a clear message."""
+@pytest.mark.parametrize("tolerance", [-1.0, float("nan")], ids=["negative", "nan"])
+def test_merge_rejects_unusable_tolerance(tolerance: float) -> None:
+    """A per-call negative or NaN tolerance fails with a clear message.
+
+    NaN compares false with everything, so `tolerance < 0` alone lets it
+    through, and every comparison that is not byte-identical then fails.
+    """
     base = SnapshotParams.from_config(_cfg())
-    with pytest.raises(ValueError, match="non-negative"):
-        base.merge(tolerance=-1.0)
+    with pytest.raises(ValueError, match=r"non-negative number, got (-1\.0|nan)\."):
+        base.merge(tolerance=tolerance)
 
 
 def test_merge_savefig_kwargs_replaces() -> None:

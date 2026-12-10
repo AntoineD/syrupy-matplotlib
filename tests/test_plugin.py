@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import textwrap
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    import pytest
+import pytest
 
 SIMPLE_TEST = textwrap.dedent("""\
     import matplotlib.pyplot as plt
@@ -912,3 +910,56 @@ def test_collected_figure_still_counts_as_compared(pytester: pytest.Pytester) ->
 
     result.assert_outcomes(passed=1)
     assert "compared no figure" not in result.stdout.str()
+
+
+PER_CALL_EXTENSION_TESTS = {
+    "explicit": """\
+        def test_fig(snapshot_matplotlib):
+            first, ax = plt.subplots(); ax.plot(FIRST)
+            stale = first == snapshot_matplotlib(name="first")
+            second, ax = plt.subplots(); ax.plot(SECOND)
+            assert second == snapshot_matplotlib(name="second", extension_class=MyExt)
+    """,
+    "auto": """\
+        def test_fig(snapshot_matplotlib):
+            first, ax = plt.subplots(); ax.plot(FIRST)
+            stale = first == snapshot_matplotlib(name="first")
+            second, ax = plt.subplots(); ax.plot(SECOND)
+            snapshot_matplotlib(name="second", extension_class=MyExt)
+    """,
+}
+
+
+@pytest.mark.parametrize("path", ["explicit", "auto"], ids=["explicit", "auto"])
+def test_per_call_extension_class_mismatch_is_explained(
+    pytester: pytest.Pytester, path: str
+) -> None:
+    """A mismatch under `extension_class=` reports its RMS and its images.
+
+    Syrupy puts the default extension instance back as soon as the assertion
+    ends, so the message has to come from the instance that compared — and
+    not from the default one, which still holds the message of the earlier
+    failed assertion.
+    """
+    header = textwrap.dedent("""\
+        import matplotlib.pyplot as plt
+        from syrupy_matplotlib import MplFigureExtension
+
+        class MyExt(MplFigureExtension):
+            pass
+
+    """)
+    body = textwrap.dedent(PER_CALL_EXTENSION_TESTS[path])
+    pytester.makepyfile(
+        test_plots=f"{header}FIRST, SECOND = [1, 2, 3], [3, 2, 1]\n\n{body}"
+    )
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=1)
+    pytester.makepyfile(
+        test_plots=f"{header}FIRST, SECOND = [1, 3, 2], [2, 3, 1]\n\n{body}"
+    )
+
+    result = pytester.runpytest()
+
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*Images differ (RMS *", "*test_fig?second?-diff.png"])
+    result.stdout.no_fnmatch_line("*test_fig?first?-diff.png")

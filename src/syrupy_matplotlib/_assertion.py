@@ -99,6 +99,12 @@ class MplSnapshotAssertion(SnapshotAssertion):
     of assertions made. Shared with the assertions derived from this one by
     `with_defaults` / `use_extension`."""
 
+    _mpl_last_extension: AbstractSyrupyExtension | None
+    """The extension instance the latest assertion ran with, or `None` before
+    the first one. Syrupy drops the instance of
+    `snapshot_matplotlib(extension_class=...)` as soon as the assertion ends,
+    while the failure message is read after that, and is on that instance."""
+
     def __init__(
         self,
         *,
@@ -151,6 +157,7 @@ class MplSnapshotAssertion(SnapshotAssertion):
         self._mpl_asserted_figs = (
             _AssertedFigures() if asserted_figs is None else asserted_figs
         )
+        self._mpl_last_extension = None
 
     def with_defaults(
         self,
@@ -366,7 +373,10 @@ class MplSnapshotAssertion(SnapshotAssertion):
         # the count shared with the assertions derived from this one, or from
         # which it derives, rather than this object's own.
         self._executions = self._mpl_asserted_figs.executions
+        # Read before syrupy's `_assert`, whose `_post_assert` puts the default
+        # instance back in place of a per-call `extension_class` one.
         ext = self.extension
+        self._mpl_last_extension = ext
         stem = ext.get_snapshot_name(test_location=self.test_location, index=self.index)
         if isinstance(ext, MplFigureExtension):  # pragma: no branch
             ext._mpl_params = self._mpl_params
@@ -427,6 +437,31 @@ class MplSnapshotAssertion(SnapshotAssertion):
             )
         )
         return success
+
+    def get_assert_diff(self, **kwargs: Any) -> list[str]:
+        """Build the lines pytest prints for the assertion that just failed.
+
+        Syrupy asks `self.extension` for the diff lines, which is the default
+        instance again by the time pytest explains the failure. The message
+        of the comparison is on the instance that ran it — the one of
+        `snapshot_matplotlib(extension_class=...)` when given — so that
+        instance answers instead.
+
+        Args:
+            **kwargs: Syrupy's own arguments (`diff_mode`), passed through.
+
+        Returns:
+            The lines describing the failure.
+        """
+        ran = self._mpl_last_extension
+        if ran is None:
+            return super().get_assert_diff(**kwargs)
+        restored = self._extension
+        self._extension = ran
+        try:
+            return super().get_assert_diff(**kwargs)
+        finally:
+            self._extension = restored
 
     def _build_error_result(
         self,

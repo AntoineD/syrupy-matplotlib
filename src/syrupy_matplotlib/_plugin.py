@@ -8,7 +8,8 @@ The plugin owns:
 - Session-finish reporting (HTML/JSON), which under xdist covers the records
   the workers hand to the controller (`_xdist`).
 - Pruning variant baselines that no canonical baseline backs, which syrupy's
-  unused-snapshot cleanup cannot see (`_prune_orphaned_variants`).
+  unused-snapshot cleanup cannot see (`_prune_orphaned_variants`), in the
+  modules a complete run collected.
 """
 
 from __future__ import annotations
@@ -194,8 +195,10 @@ def pytest_configure(config: pytest.Config) -> None:
         raise pytest.UsageError(str(e)) from e
     diff_dir = mpl_config.report_dir
 
-    is_xdist = config.pluginmanager.hasplugin("xdist")
-    is_xdist_worker = is_xdist and _xdist._is_worker(config)
+    # The worker test stands alone: only xdist sets `workerinput`, under
+    # whichever name its plugin got registered.
+    is_xdist = _xdist.has_xdist_plugin(config)
+    is_xdist_worker = _xdist._is_worker(config)
     plugin = Plugin(
         config=mpl_config,
         diff_dir=diff_dir,
@@ -402,6 +405,9 @@ class Plugin:
     """Orphaned variant baselines a variant-writing run deleted, for the
     terminal summary."""
 
+    _has_deselected: bool
+    """`True` once pytest announced deselected tests (`pytest_deselected`)."""
+
     def __init__(
         self,
         config: Config,
@@ -424,6 +430,7 @@ class Plugin:
         self.collector = ResultCollector(results_root=diff_dir)
         self._is_xdist_worker = is_xdist_worker
         self._pruned_variants = []
+        self._has_deselected = False
 
     def bind_extension_class(self) -> None:
         """Stamp session-wide state onto `MplFigureExtension` class attributes.
@@ -463,6 +470,20 @@ class Plugin:
             f"snapshot-matplotlib: environment '{self.config.variant}' "
             "-> pinning variant baselines"
         )
+
+    def pytest_deselected(self, items: list[pytest.Item]) -> None:
+        """Note that this run leaves collected tests out.
+
+        Called by pytest for `-k`, `-m`, `--deselect` and `--sw`, by `--lf`
+        for the tests it drops at this stage, and by the plugins that
+        deselect. A deselected test does not run, so it cannot fail for a
+        missing canonical baseline: such a run must not prune variants.
+
+        Args:
+            items: The deselected items; `--lf` may announce none.
+        """
+        if items:
+            self._has_deselected = True
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_call(self, item: pytest.Item) -> Generator[None, None, None]:
@@ -533,7 +554,8 @@ class Plugin:
         Args:
             session: The current pytest session.
             exitstatus: Session exit code; a variant-writing run prunes
-                orphaned variants only when it is zero.
+                orphaned variants only when it is zero, and when the run
+                left out no test of the modules it collected.
         """
         if self._is_xdist_worker:
             _xdist.publish_worker_results(session.config, self.collector)
@@ -544,8 +566,14 @@ class Plugin:
         # Only a clean variant-writing run prunes: a failed one may be failing
         # *because* a canonical baseline went missing, and deleting the variant
         # that reported it would destroy the copy the user is about to restore
-        # the canonical baseline from.
-        if self.config.write_variants and exitstatus == 0:
+        # the canonical baseline from. And only a complete one: a test left out
+        # of the run cannot fail it, so its variant would look orphaned.
+        if (
+            self.config.write_variants
+            and exitstatus == 0
+            and not self._has_deselected
+            and not _narrows_modules(session.config)
+        ):
             self._pruned_variants = _prune_orphaned_variants(
                 session, self.config.variant
             )
@@ -705,6 +733,33 @@ def _runs_no_test(config: pytest.Config) -> bool:
     )
 
 
+def _narrows_modules(config: pytest.Config) -> bool:
+    """Tell whether the run may leave tests of a collected module uncollected.
+
+    These are the two ways of running part of a module that pytest does not
+    announce through `pytest_deselected`:
+
+    - a node id argument (`tests/test_a.py::test_one`) collects that test
+      alone;
+    - `--lf` drops the tests that passed last time while it collects a file
+      with known failures, before any item exists to deselect.
+
+    `--lf` counts even with no failure recorded, where it runs everything:
+    the cache is not this plugin's to read, and the next plain pin run
+    prunes.
+
+    Args:
+        config: The pytest `Config` object.
+
+    Returns:
+        `True` under `--lf`, or when a positional argument names a node
+        inside a file.
+    """
+    return bool(config.getoption("lf", default=False)) or any(
+        "::" in str(arg) for arg in config.args
+    )
+
+
 def _walk_owned_dirs(
     root: Path, snapshot_dirname: str | None
 ) -> Iterator[tuple[Path, list[str]]]:
@@ -777,21 +832,26 @@ def _clear_previous_artifacts(diff_dir: Path, snapshot_dirname: str) -> None:
 def _prune_orphaned_variants(session: pytest.Session, tag: str) -> list[Path]:
     """Delete this environment's variants that no canonical baseline backs.
 
-    A variant whose canonical baseline is gone — the test was renamed, retired,
-    or its module deleted — is unusable: comparison runs refuse it, and it
-    cannot be regenerated, since pinning compares a render against the
-    canonical baseline. The test that owned it no longer runs, so no assertion
-    can collect it; a variant-writing run sweeps the whole tag directory
+    A variant whose canonical baseline is gone — the test was renamed or
+    retired — is unusable: comparison runs refuse it, and it cannot be
+    regenerated, since pinning compares a render against the canonical
+    baseline. The test that owned it no longer runs, so no assertion can
+    collect it; a variant-writing run sweeps the variants of its modules
     instead.
 
-    "No canonical baseline" is a property of the files, not of the run, so
-    narrowing the run (`-k`, `--lf`) cannot make a variant look orphaned. That
-    is what syrupy's own unused-snapshot cleanup — which this replaces for
-    variants, having no way to see them — needs its ran-everything guard for.
+    A missing canonical baseline also has an innocent reading: it was deleted
+    by accident, and the variant is the copy to restore it from. The test
+    then fails the run, which is what the caller's guards rely on — so the
+    sweep only ever touches what this run could have judged:
 
-    Only variant roots beside a test file this session collected are swept: a
-    root whose entire test directory is gone is left alone rather than hunted
-    for across the tree. The caller restricts this to clean runs.
+    - only the variant directories of the modules this session ran a test
+      of, never the other modules under the tag directory, whose tests did
+      not run (a path argument, `--lf` skipping a file);
+    - the caller restricts it to clean runs that left out no test of the
+      modules they collected.
+
+    The variants of a module that was deleted or renamed, or that lost its
+    last test, are therefore left alone.
 
     Args:
         session: The current pytest session.
@@ -802,18 +862,20 @@ def _prune_orphaned_variants(session: pytest.Session, tag: str) -> list[Path]:
     """
     # Syrupy's `--snapshot-dirname`, which is where the canonical baselines are.
     snapshot_dirname = str(session.config.option.snapshot_dirname)
-    roots = {item.path.parent / _config.VARIANT_ROOT_DIRNAME for item in session.items}
+    # `<variant root>/<tag>/<module_stem>` for each test file that ran.
+    module_dirs = {
+        item.path.parent / _config.VARIANT_ROOT_DIRNAME / tag / item.path.stem
+        for item in session.items
+    }
     pruned: list[Path] = []
-    for root in sorted(roots):
-        tag_dir = root / tag
-        if not tag_dir.is_dir():
+    for module_dir in sorted(module_dirs):
+        if not module_dir.is_dir():
             continue
-        # `<tag>/<module_stem>/<name>.png` is the whole layout; anything
-        # deeper, or not a baseline, is not this plugin's to delete.
-        for variant in sorted(tag_dir.glob("*/*.png")):
-            canonical = (
-                root.parent / snapshot_dirname / variant.parent.name / variant.name
-            )
+        root = module_dir.parent.parent
+        # `<module_stem>/<name>.png` is the whole layout; anything deeper, or
+        # not a baseline, is not this plugin's to delete.
+        for variant in sorted(module_dir.glob("*.png")):
+            canonical = root.parent / snapshot_dirname / module_dir.name / variant.name
             if canonical.exists():
                 continue
             variant.unlink()

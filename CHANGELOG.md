@@ -59,6 +59,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   writing a baseline, then with an unrelated `TypeError` on the next run.
 - `pytest --cache-show` no longer deletes the previous run's report and
   images.
+- A `--snapshot-matplotlib-pin-variant` run restricted to part of the suite
+  no longer deletes the variants of the tests it left out when their
+  canonical baseline is missing, which may be the only copy to restore that
+  baseline from. The cleanup of orphaned variants now covers only the test
+  modules the run executed, and is skipped when the run left out part of
+  one (`-k`, `-m`, `--deselect`, `--lf`, `--sw`, a `file.py::test`
+  argument). The variants of a deleted or renamed module are no longer
+  removed and need a `git rm`.
+- pytest-xdist loaded as `-p xdist.plugin` (with
+  `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`) is now recognized: the summary is
+  printed and the report covers every worker, instead of each worker
+  clearing the report directory and writing a report of its own results.
+- A mismatch asserted with `snapshot_matplotlib(extension_class=...)` now
+  fails with the RMS and the paths of the actual, expected and diff images,
+  instead of a bare `Figure comparison failed.` or `figure mismatch`.
+- A `nan` tolerance, in `snapshot_matplotlib_tolerance` or
+  `snapshot_matplotlib(tolerance=...)`, is now refused like a negative one,
+  instead of failing every comparison that is not byte-identical.
 
 ## [0.3.0] - 2026-07-28
 

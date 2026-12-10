@@ -175,7 +175,10 @@ def run_auto_assertions(item: pytest.Item) -> None:
             continue
         if fig == assertion:
             continue
-        ext = assertion.extension
+        # The instance that ran the comparison, not `assertion.extension`:
+        # the two differ when the assertion's defaults name another class
+        # for one call, and the message is on the one that ran.
+        ext = assertion._mpl_last_extension
         if not isinstance(ext, MplFigureExtension):  # pragma: no cover
             msg = f"unexpected extension type: {type(ext).__name__}"
             raise RuntimeError(msg)  # ruff: ignore[type-check-without-type-error]

@@ -78,8 +78,37 @@ class XdistCoordinator:
             )
 
 
+def has_xdist_plugin(config: pytest.Config) -> bool:
+    """Tell whether the pytest-xdist plugin is registered.
+
+    Its name depends on how it was loaded: `xdist` through its entry point
+    (autoload, or `-p xdist`), `xdist.plugin` when the module is named
+    (`-p xdist.plugin`, as with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`). Syrupy
+    accepts both too.
+
+    Args:
+        config: The pytest `Config` object.
+
+    Returns:
+        `True` when xdist is registered under either name.
+    """
+    return any(
+        config.pluginmanager.hasplugin(name) for name in ("xdist", "xdist.plugin")
+    )
+
+
 def _is_worker(config: pytest.Config) -> bool:
-    """Return ``True`` when *config* belongs to an xdist worker process."""
+    """Tell whether *config* belongs to an xdist worker process.
+
+    Read off `workerinput`, which only xdist sets, rather than off the name
+    of its plugin (see `has_xdist_plugin`).
+
+    Args:
+        config: The pytest `Config` object.
+
+    Returns:
+        `True` in an xdist worker.
+    """
     return hasattr(config, "workerinput")
 
 

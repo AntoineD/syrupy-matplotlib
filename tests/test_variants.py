@@ -567,6 +567,59 @@ def test_pin_run_clears_orphaned_variants(pytester: pytest.Pytester) -> None:
     assert not orphan.exists()
 
 
+@pytest.mark.parametrize(
+    "narrowing",
+    [
+        ["test_other.py"],
+        ["test_plots.py::test_one"],
+        ["-k", "test_one or test_fig"],
+        ["--deselect", "test_plots.py::test_two"],
+        ["--lf"],
+    ],
+    ids=["other-module", "node-id", "keyword", "deselect", "last-failed"],
+)
+def test_narrowed_pin_run_keeps_variants_of_tests_left_out(
+    pytester: pytest.Pytester, narrowing: list[str]
+) -> None:
+    """A pin run that leaves a test out does not take its variant for an orphan.
+
+    The canonical baseline of `test_two` is lost by accident, and its variant
+    is the copy to restore it from. A full pin run fails that test, which
+    keeps the variant; a run that never ran it is clean, and must not sweep
+    what it could not judge.
+    """
+    two_tests = textwrap.dedent("""\
+        import matplotlib.pyplot as plt
+
+        def test_one(snapshot_matplotlib):
+            fig, ax = plt.subplots()
+            ax.plot(DATA)
+            assert fig == snapshot_matplotlib
+
+        def test_two(snapshot_matplotlib):
+            fig, ax = plt.subplots()
+            ax.plot(DATA[::-1])
+            assert fig == snapshot_matplotlib
+    """)
+    pytester.makepyfile(test_plots=f"DATA = [1, 2, 3]\n{two_tests}", test_other=PLOT_A)
+    pytester.runpytest("--snapshot-update").assert_outcomes(passed=3)
+    pytester.makepyfile(test_plots=f"DATA = [1, 3, 2]\n{two_tests}")
+    pytester.runpytest("--snapshot-update", PIN).assert_outcomes(passed=3)
+    variant = variant_path(pytester).parent / "test_two.png"
+    assert variant.exists()
+    (canonical_path(pytester).parent / "test_two.png").unlink()
+    # What `--lf` reads: `test_one` failed last time, and nothing else.
+    cache = pytester.path / ".pytest_cache" / "v" / "cache" / "lastfailed"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"test_plots.py::test_one": True}))
+
+    result = pytester.runpytest("--snapshot-update", PIN, *narrowing)
+
+    assert result.ret == 0
+    result.stdout.no_fnmatch_line("*orphaned variant baseline*")
+    assert variant.exists()
+
+
 def test_matching_canonical_writes_nothing(pytester: pytest.Pytester) -> None:
     """Pinning an unchanged figure creates no variant directory at all."""
     pytester.makepyfile(test_plots=PLOT_A)

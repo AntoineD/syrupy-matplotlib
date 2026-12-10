@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as get_distribution_version
+from math import isnan
 from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import Any
@@ -242,7 +243,8 @@ def resolve_config(config: pytest.Config) -> Config:
 
     Raises:
         ValueError: If `--snapshot-matplotlib-report` contains an unrecognised
-            value, if `snapshot_matplotlib_tolerance` is not a number, if
+            value, if `snapshot_matplotlib_tolerance` is not a number, or is
+            negative or NaN, if
             `snapshot_matplotlib_savefig_kwargs` is not a JSON object, if the
             report directory resolves to the pytest rootpath or one of its
             ancestors, or lies in a directory that holds baselines, or if
@@ -276,9 +278,11 @@ def resolve_config(config: pytest.Config) -> Config:
             "Expected a number."
         )
         raise ValueError(msg) from e
-    if tolerance < 0:
+    if tolerance < 0 or isnan(tolerance):
         # A negative RMS threshold fails every comparison, including
-        # byte-identical images — better to name the mistake up front.
+        # byte-identical images, and NaN every one that is not byte-identical
+        # — better to name the mistake up front. Infinity is left alone: it
+        # accepts any image of the baseline's size, which a user may want.
         msg = (
             f"Invalid snapshot_matplotlib_tolerance value {tolerance_raw!r}. "
             "Expected a non-negative number."

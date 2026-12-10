@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
+from math import isnan
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -82,14 +83,14 @@ class SnapshotParams:
             A new `SnapshotParams` reflecting the merged values.
 
         Raises:
-            ValueError: If *tolerance* is negative — a negative RMS
-                threshold fails every comparison, byte-identical images
-                included.
+            ValueError: If *tolerance* is negative or NaN — such an RMS
+                threshold fails every comparison (all but byte-identical
+                images for NaN).
         """
         kwargs: dict[str, Any] = {}
         if tolerance is not None:
-            if tolerance < 0:
-                msg = f"tolerance must be non-negative, got {tolerance!r}."
+            if tolerance < 0 or isnan(tolerance):
+                msg = f"tolerance must be a non-negative number, got {tolerance!r}."
                 raise ValueError(msg)
             kwargs["tolerance"] = float(tolerance)
         if savefig_kwargs is not None:

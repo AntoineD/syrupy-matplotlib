@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -44,8 +45,6 @@ def __getattr__(name: str) -> Any:
     except KeyError:
         msg = f"module {__name__!r} has no attribute {name!r}"
         raise AttributeError(msg) from None
-    from importlib import import_module
-
     return getattr(import_module(f".{module_name}", __name__), name)
 
 
