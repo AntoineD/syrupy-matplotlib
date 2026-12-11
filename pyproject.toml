@@ -39,7 +39,7 @@ dependencies = [
     "pytest>=8",
     # Capped below the next untested minor: `_assertion._assert` and
     # `_fixture._describe_failure` read syrupy private API.
-    "syrupy>=5.1,<6.2",
+    "syrupy>=5.1,<7.1",
 ]
 
 [project.urls]
